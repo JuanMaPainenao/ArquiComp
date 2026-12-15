@@ -1,0 +1,12 @@
+% Formato del dump (top.v, debug_unit.v)
+\begin{tikzpicture}[font=\scriptsize, y=0.8cm]
+  \tikzset{f/.style={draw, thick, minimum height=0.8cm, inner sep=1pt, align=center, anchor=west}}
+  \node[f, minimum width=1.0cm, fill=gray!20]   (s)  at (0,0) {estado\\{\tiny 1 byte}};
+  \node[f, minimum width=1.0cm, fill=blue!10]   (pc) at (s.east) {PC\\{\tiny pal. 0}};
+  \node[f, minimum width=1.0cm, fill=blue!10]   (m)  at (pc.east) {M\\{\tiny pal. 1}};
+  \node[f, minimum width=3.6cm, fill=orange!15] (l)  at (m.east) {20 palabras de latches\\{\tiny pal. 2 a 21}};
+  \node[f, minimum width=4.2cm, fill=green!12]  (r)  at (l.east) {x0 \dots x31\\{\tiny pal. 22 a 53}};
+  \node[f, minimum width=3.0cm, fill=violet!12] (d)  at (r.east) {memoria usada\\{\tiny pal. 54 a 53+M}};
+  \draw[<->] ([yshift=-0.15cm]s.south west) -- node[below, font=\tiny] {fijo: 1 + 54 $\times$ 4 = 217 bytes} ([yshift=-0.15cm]r.south east);
+  \draw[<->] ([yshift=-0.15cm]d.south west) -- node[below, font=\tiny] {variable: 4M bytes} ([yshift=-0.15cm]d.south east);
+\end{tikzpicture}

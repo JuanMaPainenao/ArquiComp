@@ -15,6 +15,7 @@ Procesador RV32I de 5 etapas (IF, ID, EX, MEM, WB) con las 32 instrucciones de l
 | src/ | Verilog del diseño. El top es top.v |
 | constrs/ | basys3.xdc: pines y clock |
 | tb/ | Testbenches autoverificantes (imprimen TEST OK o los errores) |
+| sim/ | Modelos del MMCM y del BUFG para simular tb_top con iverilog (no se agrega a Vivado) |
 | programs/ | Programas en assembly (.s) y su código máquina (.hex) |
 | scripts/ | asm.py (ensamblador), du.ps1 (consola), smoke_test.ps1, build.tcl |
 | docs/ | Decisiones de diseño (ver al final) |
@@ -78,6 +79,15 @@ Para no escribir `run all` cada vez: Settings → Simulation → Simulation → 
 | tb_imm_gen | Inmediatos de cada formato |
 | tb_reg_file | Banco de registros: x0, bypass, en y reset |
 
+Sin Vivado, los testbenches también corren con iverilog, desde TP_Final:
+
+```
+iverilog -o tb_cpu.vvp tb/tb_cpu.v src/*.v sim/unisim_stub.v
+vvp -n tb_cpu.vvp
+```
+
+Cambiando tb_cpu por el testbench que se quiera. sim/unisim_stub.v reemplaza al MMCM y al BUFG de clk_gen.v, que iverilog no tiene; solo hace falta para tb_top, pero no molesta en los demás. tb_top tarda alrededor de 1 minuto.
+
 
 ## 4. Escribir y ensamblar un programa
 
@@ -132,9 +142,12 @@ Prueba rápida de la placa: `powershell -ExecutionPolicy Bypass -File scripts\sm
 
 | Documento | Tema |
 |---|---|
+| docs/informe/Arqui_TP_Final.pdf | Informe final (fuente en Arqui_TP_Final.tex, diagramas TikZ en figuras/). Se compila con pdflatex dos veces |
 | docs/consigna-tp-final.md | Consigna transcripta |
 | docs/if.md, id.md, ex.md, mem.md, wb.md | Decisiones de cada etapa |
 | docs/riesgos.md | Forwarding, stalls, saltos y HALT |
 | docs/debug_unit.md | Protocolo UART, comandos, dump y reprogramación |
 | docs/timing.md | Camino crítico, skew y frecuencia |
 | docs/asm.md | Ensamblador |
+| docs/sistema_completo.drawio | Vista general: PC, placa, pipeline, FSM de la Debug Unit y protocolo |
+| docs/arquitectura_rtl.drawio | Una página por módulo y por etapa, con los nombres de puertos y señales del RTL |

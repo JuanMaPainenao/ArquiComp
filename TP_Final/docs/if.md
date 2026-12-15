@@ -81,3 +81,8 @@ Cuando ID ve un HALT, la hazard unit activa fetch_stop: el PC queda fijo e IF/ID
 ## 10. Pruebas
 
 tb/tb_cpu.v corre el programa de programs/pipeline.s en el pipeline completo (las palabras están escritas en el testbench), cargándolo por el puerto de debug de la memoria de programa. tb/tb_top.v prueba la carga (L), la lectura (P) y la reprogramación por UART.
+
+
+## Pendiente
+
+Nada pendiente en IF.

@@ -12,3 +12,7 @@ dfx_runtime.txt
 xsim.dir/
 *.wdb
 *.pb
+
+# Simulacion con iverilog
+*.vvp
+*.vcd

@@ -117,7 +117,9 @@ Por qué: es un registro y una comparación, y el dump queda como una lista de p
 
 ## 9. Pruebas
 
-tb/tb_top.v prueba el sistema completo por UART: carga (L), dump (D), paso a paso (S), continuo (R), reprogramación (que borra los registros), comando inválido (?) y lectura de la memoria de programa (P). Usa la primitiva MMCM de clk_gen.v, así que se simula en Vivado con la librería unisims, no con iverilog.
+tb/tb_top.v prueba el sistema completo por UART: carga (L), dump (D), paso a paso (S), continuo (R), reprogramación (que borra los registros), comando inválido (?) y lectura de la memoria de programa (P). Usa la primitiva MMCM de clk_gen.v: en Vivado se simula con la librería unisims, y con iverilog se agrega sim/unisim_stub.v, que tiene un modelo simple del MMCM y del BUFG (ver README.md, sección 3).
+
+Por qué el modelo va en sim/ y no en tb/: Vivado agrega tb/ entero como fuentes de simulación, y un módulo llamado MMCME2_BASE chocaría con la primitiva real.
 
 tb/tb_debug_unit.v prueba solo la FSM, sin UART, y corre con iverilog: maneja rx_data y rx_done directo y simula el tx_uart. Chequea cada comando, que S habilite el procesador exactamente 1 ciclo, que R lo habilite hasta halted y que después del HALT un S no ejecute nada.
 
@@ -127,4 +129,3 @@ En la placa, scripts/smoke_test.ps1 hace la misma secuencia con el programa de p
 ## Pendiente
 
 1. Una forma de cortar el modo continuo sin el botón (un comando de stop o un límite de ciclos), para el caso de un loop infinito.
-2. Poder correr tb/tb_top.v con iverilog (un clk_gen de simulación sin MMCM).

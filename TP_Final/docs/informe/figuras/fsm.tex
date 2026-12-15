@@ -1,0 +1,58 @@
+% FSM de la Debug Unit (debug_unit.v)
+\begin{tikzpicture}[font=\scriptsize, >=Stealth,
+    st/.style={draw, thick, rounded corners=6pt, minimum height=0.6cm, minimum width=1.5cm, fill=white, align=center},
+    lbl/.style={font=\tiny, inner sep=1.5pt, align=center}]
+
+  \node[st, fill=green!10, minimum height=1.0cm] (idle) at (0,0) {IDLE};
+
+  % Carga
+  \node[st] (ln0) at (2.6,2.5) {LOAD\_N0};
+  \node[st] (ln1) at (5.0,2.5) {LOAD\_N1};
+  \node[st] (lw)  at (7.4,2.5) {LOAD\_W};
+  \node[st, fill=yellow!20] (lwr) at (10.2,2.5) {LOAD\_WR\\[-1pt]{\tiny imem\_we = 1}};
+
+  % Ejecucion
+  \node[st, fill=yellow!20] (step) at (2.8,0.8) {STEP\\[-1pt]{\tiny cpu\_en = 1}};
+  \node[st, fill=yellow!20] (run)  at (2.8,-0.8) {RUN\\[-1pt]{\tiny cpu\_en = 1}};
+  \node[st] (dump) at (5.9,0) {DUMP};
+
+  % Lectura de imem
+  \node[st] (pn0) at (2.6,-2.6) {PRD\_N0};
+  \node[st] (pn1) at (5.0,-2.6) {PRD\_N1};
+  \node[st] (prd) at (7.4,-2.6) {PRD};
+
+  % Transmision
+  \node[st, fill=blue!8] (txbr) at (8.6,0) {TX\_BR};
+  \node[st, fill=blue!8] (txd)  at (11.4,0) {TX\_DONE};
+
+  % Carga
+  \draw[->] (idle.north) |- node[lbl, above, pos=0.75] {`L'} (ln0.west);
+  \draw[->] (ln0) -- node[lbl, above] {N\textsubscript{lo}} (ln1);
+  \draw[->] (ln1) -- node[lbl, above] {N\textsubscript{hi}} (lw);
+  \draw[->] (lw) -- node[lbl, above] {4 bytes} (lwr);
+  \draw[->] (lwr.north) -- ++(0,0.4) -| node[lbl, above, pos=0.25] {quedan palabras} (lw.north);
+  \draw[->] (lwr.south) -- (10.2,1.75) -| node[lbl, above, pos=0.25] {última: cpu\_rst, `K'} ([xshift=0.2cm]txbr.north);
+
+  % Ejecucion
+  \draw[->] ([yshift=0.3cm]idle.east) -- node[lbl, above] {`S'} (step.west);
+  \draw[->] ([yshift=-0.3cm]idle.east) -- node[lbl, below] {`R'} (run.west);
+  \draw[->] (idle.east) -- node[lbl, above, pos=0.8] {`D'} (dump.west);
+  \draw[->] (run) edge[loop below, looseness=4] node[lbl, below] {!halted} (run);
+  \draw[->] (step.east) -- node[lbl, above] {1 ciclo} (dump.north west);
+  \draw[->] (run.east) -- node[lbl, below] {halted} (dump.south west);
+  \draw[->] (dump) -- node[lbl, above] {byte} (txbr);
+
+  % Lectura
+  \draw[->] (idle.south) |- node[lbl, below, pos=0.75] {`P'} (pn0.west);
+  \draw[->] (pn0) -- node[lbl, above] {N\textsubscript{lo}} (pn1);
+  \draw[->] (pn1) -- node[lbl, above] {N\textsubscript{hi}} (prd);
+  \draw[->] (prd.north) -- (7.4,-1.2) -| node[lbl, above, pos=0.25] {byte} ([xshift=-0.2cm]txbr.south);
+
+  % Transmision
+  \draw[->] (txbr) -- node[lbl, above] {br\_tick} (txd);
+  \draw[->] (txd.north) -- (11.4,1.3) -| node[lbl, above, pos=0.25] {quedan bytes del dump} (dump.north);
+  \draw[->] (txd.south) |- node[lbl, above, pos=0.75] {quedan bytes de P} (prd.east);
+  \draw[->] (txd.east) -- ++(0.4,0) |- (-2.6,-3.5) node[lbl, above, pos=0.25] {fin de la respuesta} |- (idle.west);
+
+  \node[lbl, anchor=east, align=right] at (-0.15,-1.4) {`X': cpu\_rst y `K'\\otro: `?'\\(los dos van a TX\_BR)};
+\end{tikzpicture}

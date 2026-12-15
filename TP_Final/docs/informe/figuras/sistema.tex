@@ -1,0 +1,53 @@
+% Vista general del sistema: PC, placa, MMCM, UART, Debug Unit y procesador (top.v)
+\begin{tikzpicture}[font=\footnotesize, >=Stealth,
+    blk/.style={draw, thick, rounded corners=2pt, align=center, fill=white},
+    lbl/.style={font=\scriptsize, inner sep=1pt}]
+
+  % Placa
+  \draw[dashed, gray, rounded corners=4pt] (2.0,-3.7) rectangle (15.8,2.1);
+  \node[gray, anchor=north west, font=\scriptsize] at (2.05,2.05) {Basys 3 (xc7a35t) --- top.v};
+
+  % PC
+  \node[blk, fill=black!5, minimum width=1.7cm, minimum height=2.2cm] (pc) at (0,0)
+       {PC\\[2pt]\scriptsize asm.py\\\scriptsize consola};
+
+  % UART
+  \node[blk, fill=blue!7, minimum width=2.2cm, minimum height=0.7cm] (rx) at (3.6,0.75) {rx\_uart};
+  \node[blk, fill=blue!7, minimum width=2.2cm, minimum height=0.7cm] (tx) at (3.6,-0.75) {tx\_uart};
+  \node[blk, fill=blue!7, minimum width=2.2cm, minimum height=0.5cm, font=\scriptsize] (br) at (3.6,0) {br\_generator};
+
+  \draw[->, thick] (pc.east |- rx) -- node[above, lbl] {i\_rx} (rx.west);
+  \draw[<-, thick] (pc.east |- tx) -- node[below, lbl] {o\_tx} (tx.west);
+  \node[lbl, align=center] at (1.45,0) {USB\\38400\\8N1};
+
+  % Clock
+  \node[blk, fill=yellow!15, minimum width=2.2cm, minimum height=0.9cm] (mmcm) at (3.6,-2.5)
+       {clk\_gen\\\scriptsize MMCM + BUFG};
+  \draw[->] (0,-2.5) node[left, lbl] {100 MHz} -- (mmcm);
+
+  % Debug Unit
+  \node[blk, fill=green!8, minimum width=2.6cm, minimum height=2.2cm] (du) at (7.4,0)
+       {\textbf{Debug Unit}\\[2pt]\scriptsize FSM de\\\scriptsize comandos};
+  \draw[->] (rx.east) -- node[above, lbl] {rx\_data} (du.west |- rx.east);
+  \draw[<-] (tx.east) -- node[below, lbl] {tx\_data} (du.west |- tx.east);
+
+  % Mux del dump
+  \node[blk, fill=orange!12, minimum width=1.8cm, minimum height=0.8cm] (mux) at (7.4,-2.5)
+       {mux\\[-2pt]\scriptsize del dump};
+  \draw[->] ([xshift=-0.4cm]du.south) -- node[left, lbl] {dump\_idx} ([xshift=-0.4cm]mux.north);
+  \draw[<-] ([xshift=0.4cm]du.south) -- node[right, lbl] {dump\_data} ([xshift=0.4cm]mux.north);
+
+  % CPU
+  \node[blk, fill=red!6, minimum width=2.8cm, minimum height=4.2cm] (cpu) at (14.1,-0.5)
+       {\textbf{cpu.v}\\[3pt]pipeline de\\5 etapas\\[3pt]
+        \scriptsize hazard + forwarding\\[6pt]\scriptsize puertos dbg\_*};
+  \draw[->] ([yshift=0.9cm]du.east) -- node[above, lbl] {cpu\_en, cpu\_rst} ([yshift=0.9cm]du.east -| cpu.west);
+  \draw[<-] ([yshift=0.3cm]du.east) -- node[above, lbl] {cpu\_halted} ([yshift=0.3cm]du.east -| cpu.west);
+  \draw[->] ([yshift=-0.3cm]du.east) -- node[above, lbl] {imem\_we, addr, wdata} ([yshift=-0.3cm]du.east -| cpu.west);
+  \draw[<-] ([yshift=-0.9cm]du.east) -- node[above, lbl] {imem\_rdata} ([yshift=-0.9cm]du.east -| cpu.west);
+  \draw[<-] (mux.east) -- node[above, lbl, align=center] {PC, latches,\\x0--x31, memoria usada} (mux.east -| cpu.west);
+
+  % Clock unico
+  \draw[->, yellow!50!black, thick] (mmcm.south) -- (3.6,-3.3) -- (14.1,-3.3) -- (cpu.south);
+  \node[lbl, yellow!40!black, above] at (10.6,-3.3) {clk 80 MHz: único clock de UART, Debug Unit y procesador};
+\end{tikzpicture}

@@ -1,0 +1,130 @@
+% Camino de datos del pipeline (cpu.v). Coordenadas absolutas, ver comentarios por etapa.
+\begin{tikzpicture}[font=\scriptsize, >=Stealth, line width=0.5pt,
+    blk/.style={draw, thick, fill=white, align=center},
+    ell/.style={draw, thick, ellipse, fill=white, align=center, inner sep=1pt},
+    latch/.style={draw, thick, fill=gray!30},
+    ctl/.style={dashed, red!70!black, ->},
+    lbl/.style={font=\tiny, inner sep=1pt},
+    dot/.style={circle, fill, inner sep=0.9pt}]
+
+  % mux vertical: \mux{x}{y}{alto}
+  \newcommand{\mux}[3]{\draw[thick, fill=white] (#1-0.2,#2+#3/2) -- (#1+0.2,#2+#3/2-0.15) --
+                       (#1+0.2,#2-#3/2+0.15) -- (#1-0.2,#2-#3/2) -- cycle;}
+
+  % ---------------- Latches ----------------
+  \foreach \x/\n in {3.2/{IF/ID}, 7.6/{ID/EX}, 12.6/{EX/MEM}, 16.0/{MEM/WB}} {
+    \draw[latch] (\x,-3.6) rectangle (\x+0.3,3.6);
+    \node[font=\scriptsize\bfseries] at (\x+0.15,-3.85) {\n};
+  }
+  \foreach \x/\n in {0.6/IF, 5.5/ID, 10.2/EX, 14.4/MEM, 17.1/WB}
+    \node[font=\small\bfseries, gray] at (\x,5.2) {\n};
+
+  % ---------------- IF ----------------
+  \mux{-0.8}{0.6}{1.0}
+  \node[blk, minimum width=0.7cm, minimum height=0.8cm] (pc) at (0.15,0.6) {PC};
+  \node[blk, minimum width=1.6cm, minimum height=2.0cm] (imem) at (1.8,0.6) {Memoria\\de\\programa};
+  \node[draw, thick, circle, fill=white, inner sep=1pt] (add4) at (1.8,2.6) {+4};
+
+  \draw[->] (-0.6,0.6) -- (pc.west);
+  \draw[->] (pc.east) -- (imem.west) node[lbl, above, pos=0.5] {};
+  \node[dot] at (0.75,0.6) {};
+  \draw[->] (0.75,0.6) -- (0.75,2.6) -- (add4.west);
+  \draw[->] (0.75,0.6) -- (0.75,-2.6) -- (3.2,-2.6) node[lbl, above, pos=0.6] {pc};
+  \draw[->] (imem.east) -- (3.2,0.6) node[lbl, above, pos=0.4] {instr};
+  \draw[->] (add4.east) -- (2.4,2.6) -- (2.4,3.2) -- (3.2,3.2) node[lbl, above, pos=0.5] {pc4};
+  \node[dot] at (2.4,3.2) {};
+  \draw[->] (2.4,3.2) -- (2.4,3.4) -- (-1.4,3.4) -- (-1.4,0.85) -- (-1.0,0.85);
+  \draw[->] (-1.7,3.8) -- (-1.7,0.35) -- (-1.0,0.35);
+  \node[lbl, rotate=90, above] at (-1.7,2.0) {destino del salto};
+
+  % ---------------- ID ----------------
+  \draw (3.85,2.4) -- (3.85,-1.6);
+  \draw (3.5,0.6) -- (3.85,0.6);
+  \node[dot] at (3.85,0.6) {};
+  \node[blk, minimum width=1.6cm, minimum height=2.0cm] (rf) at (5.2,0.6) {Banco de\\registros\\{\tiny 32 $\times$ 32 bits}};
+  \draw[->] (3.85,1.3) -- (4.4,1.3) node[lbl, above, pos=0.5] {rs1};
+  \draw[->] (3.85,0.9) -- (4.4,0.9) node[lbl, below, pos=0.5] {rs2};
+  \node[ell] (imm) at (5.2,-1.6) {Gen.\\inmediato};
+  \draw[->] (3.85,-1.6) -- (imm.west);
+  \node[ell] (cu) at (5.2,2.4) {Control};
+  \draw[->] (3.85,2.4) -- (cu.west);
+
+  \draw[->] (6.0,1.2) -- (7.6,1.2) node[lbl, above, pos=0.5] {rs1\_data};
+  \draw[->] (6.0,0.0) -- (7.6,0.0) node[lbl, above, pos=0.5] {rs2\_data};
+  \draw[->] (imm.east) -- (7.6,-1.6) node[lbl, above, pos=0.5] {imm};
+  \draw[->] (cu.east) -- (7.6,2.4) node[lbl, above, pos=0.5] {control};
+  \draw[->] (3.5,3.2) -- (7.6,3.2) node[lbl, above, pos=0.7] {pc4};
+  \draw[->] (3.5,-2.6) -- (7.6,-2.6) node[lbl, above, pos=0.7] {pc, rd, rs1, rs2};
+
+  % Unidad de riesgos
+  \node[blk, fill=red!8, minimum width=2.0cm, minimum height=0.6cm] (hz) at (5.6,4.4) {Unidad de riesgos};
+  \draw[ctl] (hz.west) -- (0.15,4.4) -- (pc.north) node[lbl, right, pos=0.9] {stall};
+  \node[dot, red!70!black] at (3.35,4.4) {};
+  \draw[ctl] (3.35,4.4) -- (3.35,3.6) node[lbl, left, pos=0.3] {stall, flush};
+  \draw[ctl] (hz.east) -- (7.75,4.4) -- (7.75,3.6) node[lbl, right, pos=0.3] {flush};
+
+  % ---------------- EX ----------------
+  \mux{8.6}{0.95}{1.0}
+  \mux{8.6}{-0.25}{1.0}
+  \mux{9.6}{-0.45}{0.8}
+  \draw[->] (7.9,1.2) -- (8.4,1.2);
+  \draw[->] (7.9,0.0) -- (8.4,0.0);
+  \draw[->] (7.9,-1.6) -- (9.25,-1.6) -- (9.25,-0.65) -- (9.4,-0.65);
+  \draw[->] (8.8,-0.25) -- (9.4,-0.25) node[lbl, above, pos=0.35] {B\_};
+  \node[lbl] at (9.6,-1.0) {alu\_src};
+
+  % ALU
+  \draw[thick, fill=white] (10.4,1.45) -- (11.2,0.85) -- (11.2,-0.35) -- (10.4,-0.95) --
+        (10.4,-0.05) -- (10.6,0.25) -- (10.4,0.55) -- cycle;
+  \node[inner sep=0pt, font=\tiny] at (10.88,0.25) {ALU};
+  \draw[->] (8.8,0.95) -- (10.4,0.95) node[lbl, above, pos=0.75] {A};
+  \draw[->] (9.8,-0.45) -- (10.4,-0.45) node[lbl, below, pos=0.5] {B};
+  \node[ell] (aluc) at (10.8,-1.45) {ALU\\control};
+  \draw[->] (aluc.north) -- (10.8,-0.65);
+  \draw[->] (11.2,0.25) -- (12.6,0.25) node[lbl, above, pos=0.5] {alu\_result};
+
+  % store_data
+  \node[dot] at (9.05,-0.25) {};
+  \draw[->] (9.05,-0.25) -- (9.05,-2.1) -- (12.6,-2.1) node[lbl, above, pos=0.72] {store\_data};
+
+  % Saltos
+  \node[blk, minimum width=1.1cm, minimum height=0.55cm] (cmp) at (9.75,2.0) {A $=$ B\_};
+  \node[dot] at (9.0,0.95) {};
+  \draw[->] (9.0,0.95) -- (9.0,2.0) -- (cmp.west);
+  \node[blk, minimum width=1.3cm, minimum height=0.55cm, align=center, inner sep=1pt] (tgt) at (11.7,2.0) {destino\\[-2pt]{\tiny pc+imm, rs1+imm}};
+  \draw[->] (tgt.north) -- (11.7,3.8) -- (-1.7,3.8);
+  \draw[ctl] (cmp.north) -- (9.75,4.55) -- (6.6,4.55) node[lbl, above, pos=0.3] {redirect};
+  \draw[->] (7.9,3.2) -- (12.6,3.2) node[lbl, above, pos=0.85] {rd, pc4, control};
+
+  % Forwarding
+  \node[blk, fill=blue!8, minimum width=1.8cm, minimum height=0.45cm, font=\tiny] (fw) at (10.9,-3.3) {Unidad de forwarding};
+  \draw[ctl] (fw.west) -- (8.6,-3.3) -- (8.6,-0.75);
+  \node[lbl, red!70!black, below] at (9.25,-3.3) {fwd\_a, fwd\_b};
+
+  % ---------------- MEM ----------------
+  \node[blk, minimum width=1.2cm, minimum height=2.0cm, inner sep=1pt] (dmem) at (14.2,0.0) {Memoria\\de\\datos};
+  \draw[->] (12.9,0.25) -- (13.6,0.25) node[lbl, above, pos=0.5] {addr};
+  \draw[->] (12.9,-2.1) -- (13.35,-2.1) -- (13.35,-0.6) -- (13.6,-0.6);
+  \draw[->] (14.8,0.0) -- (16.0,0.0) node[lbl, below, pos=0.5] {load\_data};
+  \node[dot] at (13.15,0.25) {};
+  \draw[->] (13.15,0.25) -- (13.15,1.6) -- (16.0,1.6) node[lbl, above, pos=0.5] {alu\_result};
+  \draw[->] (12.9,3.2) -- (16.0,3.2) node[lbl, above, pos=0.5] {rd, pc4, control};
+
+  % Forwarding desde EX/MEM (01)
+  \draw[->, blue!60!black] (13.15,0.25) -- (13.15,-2.9) -- (8.2,-2.9) -- (8.2,0.95) -- (8.4,0.95);
+  \node[dot, blue!60!black] at (8.2,-0.25) {};
+  \draw[->, blue!60!black] (8.2,-0.25) -- (8.4,-0.25);
+
+  % ---------------- WB ----------------
+  \mux{17.0}{0.25}{1.0}
+  \draw[->] (16.3,3.2) -- (16.65,3.2) -- (16.65,0.5) -- (16.8,0.5);
+  \draw[->] (16.3,1.6) -- (16.45,1.6) -- (16.45,0.25) -- (16.8,0.25);
+  \draw[->] (16.3,0.0) -- (16.8,0.0);
+  \node[lbl, anchor=west] at (17.25,0.55) {wb\_sel};
+  \draw[->, green!40!black] (17.2,0.25) -- (17.5,0.25) -- (17.5,-4.25) -- (4.1,-4.25) -- (4.1,-0.1) -- (4.4,-0.1);
+  \node[lbl, green!40!black, below] at (12.0,-4.25) {wb\_write\_data (y rd, reg\_write)};
+  \node[dot, green!40!black] at (8.05,-4.25) {};
+  \draw[->, green!40!black] (8.05,-4.25) -- (8.05,0.7) -- (8.4,0.7);
+  \node[dot, green!40!black] at (8.05,-0.5) {};
+  \draw[->, green!40!black] (8.05,-0.5) -- (8.4,-0.5);
+\end{tikzpicture}

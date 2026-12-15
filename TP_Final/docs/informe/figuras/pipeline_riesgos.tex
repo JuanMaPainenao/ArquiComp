@@ -1,0 +1,38 @@
+% Diagrama de pipeline de programs/pipeline.s, ciclos 9 a 22 (salida de tb/tb_cpu.v)
+\begin{tikzpicture}[font=\scriptsize, x=0.78cm, y=0.5cm]
+  \tikzset{cell/.style={draw, minimum width=0.74cm, minimum height=0.44cm, inner sep=0pt, font=\tiny\bfseries}}
+  % \st{fila}{ciclo}{etapa}{color}
+  \newcommand{\st}[4]{\node[cell, fill=#4] at (#2-9+0.5, -#1) {#3};}
+  \def\cIF{blue!12} \def\cID{green!15} \def\cEX{orange!20} \def\cME{yellow!25} \def\cWB{violet!15}
+  \def\cST{red!35} \def\cFL{gray!35}
+
+  \foreach \c in {9,...,22} \node[font=\tiny] at (\c-9+0.5, 0.2) {\c};
+  \node[font=\tiny, anchor=east] at (-3.6, 0.2) {ciclo};
+
+  \foreach \r/\t in {1/{0x24 lw x6, 0(x0)}, 2/{0x28 addi x7, x6, 1}, 3/{0x2C lb x8, 3(x0)},
+                     4/{0x30 lbu x9, 0(x0)}, 5/{0x34 lh x10, 2(x0)}, 6/{0x38 beq x4, x2, salto},
+                     7/{0x3C addi x11, x0, -1}, 8/{0x40 addi x11, x0, -1}, 9/{0x44 bne x1, x1, salto}}
+    \node[anchor=west, font=\ttfamily\scriptsize] at (-3.7, -\r) {\t};
+
+  \st{1}{9}{IF}{\cIF} \st{1}{10}{ID}{\cID} \st{1}{11}{EX}{\cEX} \st{1}{12}{MEM}{\cME} \st{1}{13}{WB}{\cWB}
+  \st{2}{10}{IF}{\cIF} \st{2}{11}{ID}{\cST} \st{2}{12}{ID}{\cID} \st{2}{13}{EX}{\cEX} \st{2}{14}{MEM}{\cME} \st{2}{15}{WB}{\cWB}
+  \st{3}{11}{IF}{\cST} \st{3}{12}{IF}{\cIF} \st{3}{13}{ID}{\cID} \st{3}{14}{EX}{\cEX} \st{3}{15}{MEM}{\cME} \st{3}{16}{WB}{\cWB}
+  \st{4}{13}{IF}{\cIF} \st{4}{14}{ID}{\cID} \st{4}{15}{EX}{\cEX} \st{4}{16}{MEM}{\cME} \st{4}{17}{WB}{\cWB}
+  \st{5}{14}{IF}{\cIF} \st{5}{15}{ID}{\cID} \st{5}{16}{EX}{\cEX} \st{5}{17}{MEM}{\cME} \st{5}{18}{WB}{\cWB}
+  \st{6}{15}{IF}{\cIF} \st{6}{16}{ID}{\cID} \st{6}{17}{EX}{\cEX} \st{6}{18}{MEM}{\cME} \st{6}{19}{WB}{\cWB}
+  \st{7}{16}{IF}{\cIF} \st{7}{17}{ID}{\cFL}
+  \st{8}{17}{IF}{\cFL}
+  \st{9}{18}{IF}{\cIF} \st{9}{19}{ID}{\cID} \st{9}{20}{EX}{\cEX} \st{9}{21}{MEM}{\cME} \st{9}{22}{WB}{\cWB}
+
+  % forwarding del load al addi (mismo ciclo 13: lw en WB, addi en EX)
+  \draw[->, red!70!black, thick] (13-9+0.5, -1.25) -- (13-9+0.5, -1.75);
+  \node[font=\tiny, red!70!black, anchor=west] at (14-9+0.1, -1.0) {fwd MEM/WB $\to$ EX};
+
+  \node[font=\tiny, orange!70!black, anchor=west] at (18-9+0.1, -7.5) {$\leftarrow$ flush: el beq se tomó en EX (ciclo 17)};
+
+  % leyenda
+  \node[cell, fill=\cST] at (0.5, -10.4) {};
+  \node[anchor=west, font=\tiny] at (0.9, -10.4) {stall (load use)};
+  \node[cell, fill=\cFL] at (5.0, -10.4) {};
+  \node[anchor=west, font=\tiny] at (5.4, -10.4) {descartada (flush)};
+\end{tikzpicture}

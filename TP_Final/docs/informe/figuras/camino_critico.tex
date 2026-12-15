@@ -1,0 +1,18 @@
+% Camino crítico a 80 MHz (build/timing.rpt del 2026-11-17)
+\begin{tikzpicture}[font=\scriptsize, >=Stealth, node distance=0.35cm,
+    b/.style={draw, thick, rounded corners=2pt, align=center, minimum height=0.9cm, fill=white, inner sep=2pt},
+    ff/.style={b, fill=gray!25}]
+  \node[ff] (src) {EX/MEM\\reg\_write};
+  \node[b, right=of src, fill=blue!8] (fw) {forwarding\\unit};
+  \node[b, right=of fw] (mb) {mux\\fwd B};
+  \node[b, right=of mb] (ms) {mux\\alu\_src};
+  \node[b, right=of ms, fill=orange!15] (alu) {ALU\\{\tiny B[3]: fanout 119}};
+  \node[b, right=of alu, fill=red!8] (ml) {mux de\\latches};
+  \node[b, right=of ml, fill=red!8] (md) {mux del\\dump};
+  \node[ff, right=of md] (dst) {DU\\tx\_data};
+  \foreach \a/\b in {src/fw, fw/mb, mb/ms, ms/alu, alu/ml, ml/md, md/dst} \draw[->] (\a) -- (\b);
+  \draw[decorate, decoration={brace, amplitude=4pt, mirror}] ([yshift=-3pt]fw.south west) -- ([yshift=-3pt]alu.south east)
+     node[midway, below=5pt, font=\tiny] {camino típico del procesador};
+  \draw[decorate, decoration={brace, amplitude=4pt, mirror}] ([yshift=-3pt]ml.south west) -- ([yshift=-3pt]md.south east)
+     node[midway, below=5pt, font=\tiny] {+3 LUTs por el dump};
+\end{tikzpicture}

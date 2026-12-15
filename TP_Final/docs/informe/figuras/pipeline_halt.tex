@@ -1,0 +1,26 @@
+% Drenado con HALT al final de programs/pipeline.s, ciclos 39 a 48 (salida de tb/tb_cpu.v)
+\begin{tikzpicture}[font=\scriptsize, x=0.78cm, y=0.5cm]
+  \tikzset{cell/.style={draw, minimum width=0.74cm, minimum height=0.44cm, inner sep=0pt, font=\tiny\bfseries}}
+  \newcommand{\st}[4]{\node[cell, fill=#4] at (#2-39+0.5, -#1) {#3};}
+  \def\cIF{blue!12} \def\cID{green!15} \def\cEX{orange!20} \def\cME{yellow!25} \def\cWB{violet!15}
+  \def\cFL{gray!35} \def\cHT{red!35}
+
+  \foreach \c in {39,...,48} \node[font=\tiny] at (\c-39+0.5, 0.2) {\c};
+  \node[font=\tiny, anchor=east] at (-4.1, 0.2) {ciclo};
+
+  \foreach \r/\t in {1/{0x70 jalr x0, 0(x1)}, 2/{0x74 (vacía = HALT)}, 3/{0x78 (vacía)},
+                     4/{0x5C sw x13, 8(x0)}, 5/{0x60 halt}, 6/{0x64 addi x14, ...}}
+    \node[anchor=west, font=\ttfamily\scriptsize] at (-4.2, -\r) {\t};
+
+  \st{1}{39}{IF}{\cIF} \st{1}{40}{ID}{\cID} \st{1}{41}{EX}{\cEX} \st{1}{42}{MEM}{\cME} \st{1}{43}{WB}{\cWB}
+  \st{2}{40}{IF}{\cIF} \st{2}{41}{ID}{\cFL}
+  \st{3}{41}{IF}{\cFL}
+  \st{4}{42}{IF}{\cIF} \st{4}{43}{ID}{\cID} \st{4}{44}{EX}{\cEX} \st{4}{45}{MEM}{\cME} \st{4}{46}{WB}{\cWB}
+  \st{5}{43}{IF}{\cIF} \st{5}{44}{ID}{\cHT} \st{5}{45}{EX}{\cEX} \st{5}{46}{MEM}{\cME} \st{5}{47}{WB}{\cWB}
+  \st{6}{44}{IF}{\cFL} \st{6}{45}{--}{\cFL} \st{6}{46}{--}{\cFL} \st{6}{47}{--}{\cFL}
+  \node[cell, fill=green!40, font=\tiny] at (48-39+0.5, -5) {fin};
+
+  \node[font=\tiny, anchor=west, align=left] at (48-39+1.1, -2) {redirect le gana al HALT\\de 0x74: se descarta};
+  \node[font=\tiny, anchor=west, align=left] at (48-39+1.1, -5) {halted = 1\\(pipeline vacío)};
+  \node[font=\tiny, anchor=west, align=left] at (48-39+1.1, -6.2) {fetch\_stop: PC fijo,\\IF/ID recibe NOP};
+\end{tikzpicture}
