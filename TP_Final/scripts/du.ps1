@@ -358,7 +358,12 @@ function Run-Cmd([string[]]$tok) {
         }
         'FILE' {
             if ($rest.Count -ne 1) { Write-Host "Uso: file programa.hex"; return }
-            if (-not (Test-Path $rest[0])) { Write-Host "No existe $($rest[0])" -ForegroundColor Red; return }
+            # La ruta se busca desde la carpeta actual y, si no esta, desde TP_Final/
+            if (-not (Test-Path $rest[0])) {
+                $alt = Join-Path (Split-Path $PSScriptRoot -Parent) $rest[0]
+                if (Test-Path $alt) { $rest[0] = $alt }
+                else { Write-Host "No existe $($rest[0]) (busque en $(Get-Location) y en $(Split-Path $PSScriptRoot -Parent))" -ForegroundColor Red; return }
+            }
             $words = @(); $n = 0
             foreach ($line in Get-Content $rest[0]) {
                 $n++
