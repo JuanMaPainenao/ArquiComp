@@ -25,8 +25,6 @@
 \setlength{\parskip}{3pt}
 \renewcommand{\arraystretch}{1.15}
 
-% Lo que falta hacer queda en rojo
-\newcommand{\TODO}[1]{\textcolor{red}{\textbf{TODO:} #1}}
 \newcommand{\sig}[1]{\texttt{#1}}
 \newcolumntype{L}{>{\raggedright\arraybackslash}X}
 
@@ -49,8 +47,9 @@ Se implementó en la placa Basys~3 (Artix-7 \sig{xc7a35t}) un procesador RV32I d
 instrucción HALT. Una Debug Unit conectada por UART carga y recarga el programa sin
 resintetizar, lo ejecuta en modo continuo o paso a paso sin intervenir el clock y devuelve
 el PC, los registros de pipeline, los 32 registros y la memoria de datos usada. Todo el
-sistema corre a 80~MHz con un único clock generado por un MMCM. Se acompaña con un
-ensamblador propio y testbenches autoverificantes por módulo y de integración.
+sistema corre a 91~MHz, la frecuencia máxima que cierra timing, con un único clock generado por
+un MMCM. Se acompaña con un ensamblador propio, una consola de PC que muestra la evolución del
+pipeline ciclo a ciclo y testbenches autoverificantes por módulo y de integración.
 \end{abstract}
 
 \tableofcontents
@@ -76,7 +75,7 @@ La consigna pide:
 \begin{tabular}{@{}ll@{}}
 \toprule
 Placa / FPGA & Digilent Basys 3, Artix-7 \sig{xc7a35tcpg236-1} \\
-Clock & 100~MHz de la placa $\to$ MMCM $\to$ 80~MHz para todo el sistema \\
+Clock & 100~MHz de la placa $\to$ MMCM $\to$ 91~MHz para todo el sistema \\
 UART & 38400 baudios, 8N1, por el USB de la placa \\
 Herramientas & Vivado 2025.2, Icarus Verilog, Python 3 (ensamblador), PowerShell \\
 Memorias & programa: 256 instrucciones (1~KB) \quad datos: 256 bytes \\
@@ -98,7 +97,7 @@ top que elige entre el PC, los latches, los registros y la memoria de datos.
 \begin{figure}[H]
 \centering
 \resizebox{\textwidth}{!}{\input{figuras/sistema.tex}}
-\caption{Diagrama de bloques del sistema. Un solo clock de 80~MHz alimenta todo el diseño.}
+\caption{Diagrama de bloques del sistema. Un solo clock de 91~MHz alimenta todo el diseño.}
 \label{fig:sistema}
 \end{figure}
 
@@ -220,37 +219,45 @@ Control, salto no tomado & Nada (IF ya buscó PC+4) & 0 \\
 
 \subsection{Forwarding}
 
-La unidad de forwarding compara los registros fuente de la instrucción en EX con el destino de
-las que están en MEM y WB. Para el operando A (B es igual con \sig{rs2}):
-\[
-\text{fwd\_a} =
-\begin{cases}
-01 & \text{si } \text{RegWrite}_{\text{MEM}} \land rd_{\text{MEM}} \neq 0 \land rd_{\text{MEM}} = rs1_{\text{EX}} \\
-10 & \text{si no, y } \text{RegWrite}_{\text{WB}} \land rd_{\text{WB}} \neq 0 \land rd_{\text{WB}} = rs1_{\text{EX}} \\
-00 & \text{en otro caso (dato leído en ID)}
-\end{cases}
-\]
-MEM tiene prioridad porque es la escritura más reciente. El dato de los stores
-(\sig{store\_data}) y la comparación de los saltos se toman después del forwarding.
+Cuando una instrucción usa un registro que una instrucción anterior todavía no escribió en el
+banco, el valor correcto ya fue calculado y está guardado en un latch más adelante del pipeline.
+La unidad de forwarding lo busca ahí y se lo entrega a la ALU en lugar del valor viejo que se
+leyó en ID. Según cuántas instrucciones separan a la que escribe de la que lee hay tres casos:
 
-\subsection{Load use, saltos y prioridades}
+\begin{itemize}
+  \item \textbf{La instrucción anterior} (por ejemplo \sig{add x1,...} seguida de
+        \sig{sub x2,x1,...}): el resultado está en el latch EX/MEM y se toma de ahí.
+  \item \textbf{Dos instrucciones antes}: el resultado ya pasó a MEM/WB y se toma de ese latch.
+  \item \textbf{Tres instrucciones antes}: WB escribe el banco en el mismo ciclo en que ID lo lee,
+        y el bypass interno del banco entrega el valor nuevo. No hace falta forwarding.
+\end{itemize}
 
-Un load tiene el dato al final de MEM, demasiado tarde para la instrucción siguiente aunque haya
-forwarding. La unidad de riesgos lo detecta en ID:
-\[
-\text{stall} = \text{MemRead}_{\text{EX}} \land rd_{\text{EX}} \neq 0 \land
-\big[(u_1 \land rd_{\text{EX}} = rs1_{\text{ID}}) \lor (u_2 \land rd_{\text{EX}} = rs2_{\text{ID}})\big]
-\land \lnot\,\text{redirect}
-\]
-donde $u_1, u_2$ son \sig{uses\_rs1} y \sig{uses\_rs2}. Con \sig{stall} se mantienen el PC e
-IF/ID y se mete una burbuja en ID/EX. Si EX toma un salto (\sig{redirect}), las dos
-instrucciones buscadas detrás son del camino equivocado y se descartan:
-\[
-\text{flush\_if\_id} = \text{redirect} \lor (\text{fetch\_stop} \land \lnot\,\text{stall}),
-\qquad
-\text{flush\_id\_ex} = \text{redirect} \lor \text{stall}.
-\]
-\sig{redirect} le gana al stall y al HALT, porque ambos estarían en el camino equivocado.
+Si las dos instrucciones anteriores escriben el mismo registro, se usa la de EX/MEM, que es la
+más reciente. No se adelanta nada si el destino es \sig{x0} o si la instrucción no escribe
+registros. Como el forwarding actúa sobre los dos operandos de EX, también cubre el dato que
+guarda un store y los valores que compara un salto.
+
+\subsection{Load use}
+
+Un load recién tiene el dato al final de MEM. Si la instrucción siguiente lo usa, lo necesita en
+EX en ese mismo ciclo, cuando todavía no existe: el forwarding no alcanza. La unidad de riesgos
+detecta el caso cuando el load está en EX y la instrucción que lo usa está en ID, y frena un
+ciclo: el PC e IF/ID no cambian (la instrucción sigue esperando en ID) y a EX entra una burbuja.
+Al ciclo siguiente el load ya llegó a WB y el dato se adelanta desde MEM/WB.
+
+Para no frenar de más, solo se comparan los registros que la instrucción realmente lee: en
+\sig{lui}, \sig{jal} o el \sig{rs2} de las tipo I, esos bits son parte del inmediato. Por eso la
+unidad de control genera las señales \sig{uses\_rs1} y \sig{uses\_rs2}.
+
+\subsection{Saltos}\label{sec:saltos}
+
+Los saltos se resuelven en EX y no hay predicción: IF siempre busca la instrucción siguiente.
+Cuando EX decide que el salto se toma, detrás ya entraron dos instrucciones del camino equivocado
+(una en IF y otra en ID). Se descartan reemplazándolas por burbujas y el PC carga el destino del
+salto, así que cada salto tomado cuesta 2 ciclos. Un salto no tomado no cuesta nada.
+
+Si en el mismo ciclo hay un salto tomado y además un load use o un HALT en ID, gana el salto: esas
+instrucciones están en el camino equivocado y se descartan igual.
 
 La figura~\ref{fig:pipe} muestra los dos casos tal como los imprime \sig{tb\_cpu.v} al correr
 \sig{programs/pipeline.s}.
@@ -263,23 +270,23 @@ stall, y \sig{beq} tomado que descarta las dos instrucciones siguientes.}
 \label{fig:pipe}
 \end{figure}
 
-Con estas penalidades, la cantidad de ciclos de un programa de $N$ instrucciones ejecutadas
-(contando el HALT), $S$ load use y $T$ saltos tomados es
-\[
-\text{ciclos} = N + 4 + S + 2T .
-\]
-Para \sig{pipeline.s}: $N = 33$, $S = 1$, $T = 5$, que da 48 ciclos, lo mismo que mide el
-testbench. Sin contar el llenado, $\text{CPI} = (N + S + 2T)/N = 44/33 \approx 1{,}33$.
+Con estas penalidades, los ciclos de un programa se pueden contar a mano: uno por instrucción
+ejecutada (contando el HALT), 4 de llenado del pipeline, 1 por cada load use y 2 por cada salto
+tomado. \sig{pipeline.s} ejecuta 33 instrucciones con 1 load use y 5 saltos tomados:
+$33 + 4 + 1 + 10 = 48$ ciclos, lo mismo que mide el testbench. Sin contar el llenado, el CPI es
+$44/33 \approx 1{,}33$. La consola de la PC hace esta misma cuenta (sección~\ref{sec:interfaz}).
 
-\subsection{HALT y vaciado del pipeline}
+\subsection{HALT y vaciado del pipeline}\label{sec:halt}
 
-Cuando el HALT llega a ID, la unidad de riesgos activa \sig{fetch\_stop}: el PC queda fijo e
-IF/ID recibe NOPs. Un registro (\sig{fetch\_stopped}) lo mantiene hasta el reset, porque al
-ciclo siguiente el HALT ya pasó a EX. Las instrucciones anteriores terminan normalmente y, un
-ciclo después de que el HALT llega a WB, \sig{halted} se traba en 1. En ese momento todas
-escribieron sus resultados y detrás solo hay burbujas: el pipeline está vacío (R10). Se detecta
-en ID y no en IF porque ahí ya está decodificado y se puede saber si un salto tomado lo
-descarta (figura~\ref{fig:halt}).
+Cuando el HALT llega a ID, el procesador deja de buscar instrucciones: el PC queda fijo y a IF/ID
+entran NOPs (\sig{fetch\_stop}). Esto queda guardado en un registro hasta el próximo reset, porque
+al ciclo siguiente el HALT ya pasó a EX. Las instrucciones anteriores siguen avanzando y terminan
+normalmente; cuando el HALT sale de WB, \sig{halted} se pone en 1 y queda así. En ese momento todas
+las instrucciones anteriores escribieron sus resultados y detrás solo hay burbujas: el pipeline
+está vacío (R10).
+
+Se detecta en ID y no en IF porque en ID la instrucción ya está decodificada, y si hay un salto
+tomado en EX se sabe que el HALT es del camino equivocado (figura~\ref{fig:halt}).
 
 \begin{figure}[H]
 \centering
@@ -333,14 +340,14 @@ escritura de la memoria de programa.}
 
 \subsection{Paso a paso sin intervenir el clock}
 
-La consigna prohíbe intervenir el clock (R12), y además un clock compuerteado agrega skew. Todo
-el sistema usa un único clock, y el procesador avanza solo cuando \sig{cpu\_en} vale 1:
-\[
-\text{cpu\_en} = (\text{estado} = \text{STEP} \lor \text{estado} = \text{RUN}) \land \lnot\,\text{cpu\_halted}.
-\]
+La consigna prohíbe intervenir el clock (R12), y además un clock compuerteado agrega skew. Por
+eso el clock llega siempre a todos los registros, y lo que se controla es una habilitación:
+el procesador solo avanza en los ciclos en que \sig{cpu\_en} vale 1. La FSM la pone en 1 en los
+estados \sig{STEP} y \sig{RUN}, siempre que el procesador no esté en HALT.
+
 \sig{STEP} dura exactamente un ciclo, así que cada \sig{S} avanza el pipeline una etapa
-(figura~\ref{fig:paso}). En \sig{RUN} la FSM queda habilitada hasta \sig{cpu\_halted}. Como
-\sig{cpu\_en} se corta con \sig{halted}, comandos posteriores al HALT no cambian el estado.
+(figura~\ref{fig:paso}). \sig{RUN} se queda habilitado hasta que \sig{halted} vale 1. Después del
+HALT, ningún comando cambia el estado del procesador hasta el próximo reset.
 
 \begin{figure}[H]
 \centering
@@ -370,11 +377,9 @@ burbuja. La palabra de riesgos dice qué va a pasar en el próximo flanco: \sig{
 \sig{fwd\_b} y \sig{halted}. El detalle bit a bit está en \sig{docs/debug\_unit.md}.
 
 \textbf{Memoria de datos usada.} \sig{mem.v} guarda en \sig{max\_addr} la dirección del byte más
-alto escrito por un store. Se mandan las palabras desde la 0 hasta la que contiene ese byte:
-\[
-M = \left\lfloor \frac{\text{max\_addr}}{4} \right\rfloor + 1 .
-\]
-Es un registro y una comparación, y el dump queda como una lista de palabras sin direcciones.
+alto que escribió un store, y el dump manda las palabras desde la dirección 0 hasta la que
+contiene ese byte. Cuesta un registro y una comparación, y el dump queda como una lista de
+palabras sin direcciones.
 
 % =====================================================================
 \section{Carga de programa}
@@ -424,155 +429,178 @@ P4: memoria de programa & No & Se sobrescriben las $N$ primeras palabras; las de
 
 \textbf{Continuo} (\sig{R}): la FSM habilita el procesador hasta que \sig{halted} vale 1 y manda
 un solo dump. \textbf{Paso a paso} (\sig{S}): un ciclo por comando y un dump después de cada uno.
-En ambos el pipeline queda vacío al terminar (sección~4.3).
+En ambos el pipeline queda vacío al terminar (sección~\ref{sec:halt}).
 
 \textbf{P5: ¿qué pasa si no hay instrucción de parada?} Si el PC llega a una zona vacía de la
 memoria de programa lee \sig{0x00000000}, que es HALT, y se detiene solo; lo mismo si se va de
 rango, porque fuera de rango se lee 0 en lugar de dar la vuelta. Además, el ensamblador avisa si
 falta \sig{halt}. El caso problemático es un loop infinito: en modo paso a paso no hay problema,
 pero en continuo la FSM no lee la UART mientras está en \sig{RUN}, así que \sig{R} no responde y
-la única salida es el botón de reset de la placa.
-
-\TODO{agregar un comando de stop (o un límite de ciclos) para cortar el modo continuo desde la
-PC, y completar la respuesta de P5 con su comportamiento.}
+la única salida es el botón de reset de la placa (BTNC). Para este caso la consola de la PC
+tiene el comando \sig{rt N}, que ejecuta ciclo a ciclo hasta el HALT o hasta $N$ ciclos, lo que
+pase primero: funciona como un modo continuo con límite (sección~\ref{sec:interfaz}).
 
 % =====================================================================
 \section{Clock y timing (P6--P8)}
+
+\textbf{Qué datos hay.} De los builds a 91~MHz (la frecuencia final) se registraron el WNS, el WHS
+y el skew del peor camino de setup. El recorrido detallado del camino crítico se analizó en un
+build anterior a 80~MHz; su estructura se usa para responder P6, sin sus números.
 
 \subsection{Generación del clock}
 
 Un contador que divide el clock es un clock generado con lógica: tiene mucho skew y la consigna
 no lo permite. Se usa el MMCM del Artix-7 (el hardware que configura el Clocking Wizard),
-instanciado como primitiva \sig{MMCME2\_BASE} en \sig{clk\_gen.v} con un BUFG a la salida:
+instanciado como primitiva \sig{MMCME2\_BASE} en \sig{clk\_gen.v} con un BUFG a la salida. Se
+instancia como primitiva para no depender de archivos generados por Vivado; el hardware es el
+mismo.
+
+El MMCM multiplica los 100~MHz de la placa para obtener una frecuencia interna (VCO), que tiene
+que quedar entre 600 y 1200~MHz, y la divide para obtener la de salida:
 \[
-f_{\text{VCO}} = f_{\text{in}} \cdot \frac{M}{D} = 100~\text{MHz} \cdot \frac{8}{1} = 800~\text{MHz}
-\in [600, 1200]~\text{MHz},
-\qquad
-f_{\text{sys}} = \frac{f_{\text{VCO}}}{O} = \frac{800}{10} = 80~\text{MHz}.
+f_{\text{sys}} = 100~\text{MHz} \cdot \frac{11{,}375}{12{,}5} = \frac{1137{,}5~\text{MHz}}{12{,}5} = 91~\text{MHz}.
 \]
 Mientras el MMCM no engancha (\sig{locked} = 0) el top mantiene todo en reset. El divisor de la
-UART se recalcula con la frecuencia:
-\[
-\text{BR\_DIV} = \operatorname{round}\!\left(\frac{f_{\text{sys}}}{16 \cdot 38400}\right) = 130,
-\qquad
-\text{error} = \frac{f_{\text{sys}} / (16 \cdot 130) - 38400}{38400} = +0{,}16\,\text{\%}.
-\]
+UART se recalcula con la frecuencia: $\text{BR\_DIV} = 91~\text{MHz} / (16 \cdot 38400) = 148{,}1$,
+y con 148 el baud rate real es 38429 (error de $+0{,}08$\,\%; la UART tolera alrededor del 2\,\%).
+
+\subsection{Frecuencia (P8)}
+
+Con el pipeline conectado directo a los 100~MHz de la placa, el diseño no cumple timing (WNS
+negativo). Para encontrar la frecuencia máxima se implementó el diseño completo (síntesis, place y
+route) a varias frecuencias y se anotaron el WNS (margen del peor camino de setup) y el WHS (margen
+del peor camino de hold). Si alguno es negativo, el diseño no funciona a esa frecuencia.
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{@{}cccccccc@{}}
+\toprule
+$f$ (MHz) & Período (ns) & MULT & OUT\_DIV & \sig{BR\_DIV} & WNS (ns) & WHS (ns) & Cumple \\
+\midrule
+80 & 12,500 & 8,0    & 10,0 & 130 & $+0{,}579$ & $+0{,}052$ & Sí \\
+90 & 11,111 & 9,0    & 10,0 & 146 & $+0{,}098$ & $+0{,}027$ & Sí \\
+\textbf{91} & \textbf{10,989} & \textbf{11,375} & \textbf{12,5} & \textbf{148} & $\mathbf{+0{,}004}$ & $\mathbf{+0{,}035}$ & \textbf{Sí} \\
+92 & 10,870 & 11,5   & 12,5 & 150 & $-0{,}148$ & $+0{,}045$ & No \\
+\bottomrule
+\end{tabular}
+\caption{Barrido de frecuencias con el diseño ruteado. MULT y OUT\_DIV se ajustan de a 0,125.}
+\label{tab:barrido}
+\end{table}
+
+La frecuencia más alta que cumple es \textbf{91~MHz}, y es la que se aplicó. Su margen de setup es
+casi nulo (4~ps), pero alcanza: Vivado ya analiza el peor caso de proceso, tensión y temperatura.
+A 92~MHz el WNS ya es negativo. Entre 90 y 92~MHz el WNS cae lo mismo que se acorta el período, o
+sea que el camino crítico tarda unos 11~ns y lo que se agota es el margen. El hold cumple en todas
+las frecuencias porque no depende del período, solo del ruteo.
+
+Place y route son heurísticos: en una corrida anterior a 91~MHz el WNS dio $+0{,}212$~ns, y al
+volver a implementar dio $+0{,}004$~ns. Por eso vale el resultado de la corrida que efectivamente
+se carga en la placa.
 
 \subsection{Camino crítico (P6)}
 
-Los números de esta sección salen del último build (\sig{build/timing.rpt}, 2026-11-17).
-\TODO{regenerar el bitstream con el código actual (el build es anterior al cambio de nombres de
-señales del 2026-11-24) y actualizar los números de esta sección y de la tabla de recursos.}
-
-Con el pipeline conectado directo a los 100~MHz de la placa el ruteo dio WNS $=-0{,}498$~ns: no
-cumple. A 80~MHz el peor camino de setup es el de la figura~\ref{fig:cc}:
+El peor camino de setup (figura~\ref{fig:cc}) empieza en el latch EX/MEM, pasa por la unidad de
+forwarding, los multiplexores de operandos y la ALU, y termina en la Debug Unit.
 
 \begin{figure}[H]
 \centering
 \resizebox{\textwidth}{!}{\input{figuras/camino_critico.tex}}
-\caption{Camino crítico a 80~MHz: 11,943~ns de retardo (2,594~ns de lógica y 9,349~ns de ruteo, 78\,\%), 11 niveles de LUT, slack $+0{,}465$~ns.}
+\caption{Estructura del camino crítico, del análisis detallado del build a 80~MHz.}
 \label{fig:cc}
 \end{figure}
 
-El núcleo es el camino típico de un pipeline de 5 etapas: forwarding, mux de operandos y ALU.
-Termina en la Debug Unit porque el resultado de la ALU también se manda en el dump, lo que suma
-tres niveles de multiplexores. El 78\,\% del retardo es ruteo: la lógica está repartida en la
-FPGA y señales como \sig{B[3]} (que maneja los shifts) tienen mucho fanout.
-
-\TODO{registrar \sig{dump\_data} en el top (o declarar ese camino como multiciclo, ya que el dump
-solo se lee con el procesador frenado) y medir cuánto mejora la frecuencia.}
+La primera parte es el camino típico de un pipeline de 5 etapas: forwarding, operandos y ALU.
+Termina en la Debug Unit porque el resultado de la ALU también se manda en el dump, y eso le suma
+tres niveles de multiplexores. En ese análisis, la mayor parte del retardo (78\,\%) era ruteo: la
+lógica queda repartida en la FPGA y algunas señales de la ALU llegan a muchos destinos.
 
 \subsection{Skew (P7)}
 
-Para que un camino cumpla setup y hold:
-\begin{align*}
-\text{slack}_{\text{setup}} &= T_{\text{clk}} + t_{\text{skew}} - \left(t_{\text{cq}} + t_{\text{lógica}} + t_{\text{ruteo}} + t_{\text{su}}\right) - t_{\text{inc}} \geq 0, \\
-\text{slack}_{\text{hold}} &= t_{\text{cq}} + t_{\text{datos}} - t_{\text{h}} - t_{\text{skew}} \geq 0,
-\end{align*}
-con $t_{\text{skew}} = t_{\text{clk,destino}} - t_{\text{clk,origen}}$ y $t_{\text{inc}}$ la
-incertidumbre del clock. Aunque hay un solo clock distribuido por la red global, llega en
-momentos distintos a cada flip-flop según su ubicación:
+Todo el diseño usa un solo clock, que sale del MMCM y se distribuye por la red global (BUFG). No
+hay compuertas sobre el clock ni clocks generados con lógica. Igual hay skew: el clock tarda
+distinto en llegar a cada flip-flop según dónde está ubicado en la FPGA.
 
-\begin{table}[H]
-\centering\small
-\begin{tabular}{@{}lcc@{}}
-\toprule
-Camino & Skew & Slack \\
-\midrule
-Peor setup (EX/MEM \sig{reg\_write} $\to$ DU \sig{tx\_data}) & $-0{,}041$~ns & $+0{,}465$~ns \\
-Peor hold (EX/MEM \sig{alu\_result} $\to$ MEM/WB \sig{alu\_result}) & $0{,}260$~ns & $+0{,}069$~ns \\
-\bottomrule
-\end{tabular}
-\caption{Skew en los peores caminos (incertidumbre del MMCM: 0,082~ns).}
-\end{table}
+El skew cambia el tiempo disponible. En setup, si el clock llega antes al flip-flop de destino que
+al de origen (skew negativo), el dato tiene menos tiempo para llegar. En hold pasa lo contrario: si
+el destino captura más tarde, el dato nuevo podría pisar al anterior.
 
-\textbf{Consecuencias.} En setup un skew negativo le resta tiempo al dato, pero 41~ps sobre
-12,5~ns no influyen. En hold un skew positivo hace que el destino capture más tarde y el dato
-nuevo podría pisar al anterior: es el caso más ajustado del diseño (69~ps), pero cumple porque
-Vivado agrega retardo de ruteo donde hace falta. El skew existe, es chico porque el clock no se
-interviene, y Vivado lo incluye en el análisis.
+A 91~MHz el peor camino de setup tiene un skew de $-0{,}306$~ns: el clock llega 306~ps antes al
+destino que al origen. Es el 2,8\,\% del período y es mucho mayor que el margen que queda
+(4~ps), así que a esta frecuencia el skew sí pesa: sin él, ese camino tendría unos 0,3~ns más y
+probablemente cerraría 92~MHz. Un skew de este tamaño con un solo BUFG aparece cuando origen y
+destino quedan en zonas de clock distintas, como el pipeline y la Debug Unit. Aun así el camino
+cumple, porque Vivado incluye el skew en el WNS y el WHS: si dan positivos, el diseño funciona con
+el skew incluido.
 
-\subsection{Frecuencia (P8)}
-
-\begin{table}[H]
-\centering\small
-\begin{tabular}{@{}lc@{}}
-\toprule
-& 80~MHz (actual) \\
-\midrule
-WNS / TNS & $+0{,}465$~ns / 0 \\
-WHS / THS & $+0{,}069$~ns / 0 \\
-Endpoints que fallan & 0 de 13768 \\
-\bottomrule
-\end{tabular}
-\hspace{1cm}
-\begin{tabular}{@{}lrrr@{}}
-\toprule
-Recurso & Usado & Disp. & \% \\
-\midrule
-LUT & 10519 & 20800 & 50,6 \\
-Flip-flops & 3881 & 41600 & 9,3 \\
-BRAM & 0 & 50 & 0 \\
-MMCM / BUFG & 1 / 1 & 5 / 32 & --- \\
-\bottomrule
-\end{tabular}
-\caption{Timing y recursos a 80~MHz. La mayoría de las LUTs son los multiplexores de lectura de
-la memoria de datos y del banco de registros.}
-\end{table}
-
-\TODO{el reporte de timing dice 4137 flip-flops y el de utilización 3881: verificar con el build nuevo.}
-
-Con el ruteo de 80~MHz, el período mínimo es
-$T_{\min} = T - \text{WNS} = 12{,}5 - 0{,}465 = 12{,}035$~ns, o sea
-$f_{\max} \approx 83$~MHz; con el ruteo de 100~MHz el camino necesitaba unos 10,5~ns
-($\approx 95$~MHz). Vivado optimiza según la frecuencia pedida, así que la óptima real está entre
-esos valores. Con el VCO en 800~MHz, \sig{OUT\_DIV} se ajusta de a 0,125:
-
-\begin{table}[H]
-\centering\small
-\begin{tabular}{@{}ccccc@{}}
-\toprule
-\sig{OUT\_DIV} & $f_{\text{sys}}$ (MHz) & \sig{BR\_DIV} & Error UART & WNS \\
-\midrule
-10,0 & 80,0 & 130 & $+0{,}16\,\text{\%}$ & $+0{,}465$~ns \\
-9,5 & 84,2 & 137 & $+0{,}04\,\text{\%}$ & \TODO{medir} \\
-9,0 & 88,9 & 145 & $-0{,}22\,\text{\%}$ & \TODO{medir} \\
-8,5 & 94,1 & 153 & $+0{,}12\,\text{\%}$ & \TODO{medir} \\
-\bottomrule
-\end{tabular}
-\caption{Frecuencias candidatas.}
-\end{table}
-
-\TODO{correr \sig{scripts/build.tcl} con cada \sig{OUT\_DIV}, quedarse con la mayor frecuencia
-con WNS $\geq 0$, aplicarla (\sig{clk\_gen.v} y \sig{BR\_DIV} en \sig{top.v}), probarla en la
-placa y agregar acá los 10 peores caminos de \sig{build/critical\_paths.rpt}.}
+En resumen, el skew existe pero está acotado porque el clock va por la red global y no se
+interviene; a 91~MHz es parte de lo que limita la frecuencia máxima.
 
 % =====================================================================
-\section{Interfaz de PC}
+\section{Interfaz de PC}\label{sec:interfaz}
 
-\TODO{sección completa: elección de la interfaz (lenguaje, CLI/TUI/GUI), cómo se muestran el
-estado del pipeline, los registros y la memoria, qué la hace distinta (R13), capturas de
-pantalla y uso.}
+La consola (\sig{scripts/du.ps1}) habla con la Debug Unit por UART y arma la vista con el dump.
+Todo lo que muestra sale del hardware: la consola no simula el procesador. Está escrita en
+PowerShell porque viene con Windows y abre el puerto serie sin instalar nada; busca sola el
+puerto de la Basys~3 y toma los \sig{.hex} que genera el ensamblador.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{../interfaz.jpeg}
+\caption{La consola después de ejecutar paso a paso un programa de cinco instrucciones hasta el
+HALT. De arriba a abajo: pipeline, historia, código, registros y memoria de datos.}
+\label{fig:consola}
+\end{figure}
+
+Después de cada comando la vista muestra (figura~\ref{fig:consola}):
+
+\begin{enumerate}
+  \item \textbf{Pipeline}: una caja por etapa, de izquierda a derecha, con la dirección, la
+        instrucción y su dato principal (resultado de la ALU, acceso a memoria o registro que
+        escribe). El color del borde marca el riesgo del ciclo: amarillo para un stall, rojo para
+        un salto tomado y gris para una burbuja o el fetch frenado. Debajo, flechas desde MEM o WB
+        hacia EX muestran cada forwarding con el registro y el valor adelantado.
+  \item \textbf{Historia}: el diagrama de pipeline de los libros (instrucciones en filas, ciclos
+        en columnas) de los últimos 12 ciclos. \sig{ID*} es un stall, \sig{X} una instrucción
+        descartada por un salto y \sig{--} el fetch frenado por HALT.
+  \item \textbf{Código} alrededor del PC, con la etapa en la que está cada instrucción.
+  \item \textbf{Registros y memoria de datos}: lo que cambió en el último comando sale en amarillo.
+\end{enumerate}
+
+El pipeline se dibuja en horizontal porque así aparece en la bibliografía y en las figuras de este
+informe, y se lee en el mismo sentido en que avanzan las instrucciones. Una primera versión
+listaba las etapas en vertical, pero no mostraba la relación entre instrucciones ni lo que pasó
+en ciclos anteriores.
+
+\textbf{Historia y estadísticas (R13).} El hardware solo manda el estado del ciclo actual; la
+historia se arma en la PC. En cada paso, la consola usa los riesgos del ciclo anterior (stall,
+salto tomado o HALT) para saber a qué etapa pasó cada instrucción, y lo confirma con la dirección
+que manda cada latch; si no coinciden, manda el hardware. Cada fila es una instrucción ejecutada
+y no una dirección, así que en un loop la misma dirección aparece varias veces. Con la historia
+completa, al llegar al HALT se muestran los ciclos, las instrucciones completadas, el CPI, los
+stalls, los saltos tomados y los forwardings, y la descomposición de los ciclos de la
+sección~\ref{sec:saltos}: instrucciones + 4 de llenado + stalls + 2 por salto. Así se ve
+directamente cuánto le cuesta cada riesgo al programa cargado.
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}lL@{}}
+\toprule
+Comando & Qué hace \\
+\midrule
+\sig{file X.hex} & Carga un programa (agrega HALT si falta) \\
+Enter o \sig{s [N]} & Ejecuta $N$ ciclos (1 por defecto) \\
+\sig{r} & Ejecuta hasta HALT en el hardware (rápido, sin historia) \\
+\sig{rt [N]} & Reset y ejecuta ciclo a ciclo hasta HALT o $N$ ciclos, con historia y estadísticas \\
+\sig{d}, \sig{x} & Muestra el estado sin ejecutar; resetea el procesador \\
+\sig{hist}, \sig{stats} & Historia completa; estadísticas \\
+\sig{mem [N]}, \sig{dmem}, \sig{lat} & Memoria de programa, memoria de datos, latches crudos \\
+\bottomrule
+\end{tabularx}
+\caption{Comandos de la consola.}
+\end{table}
+
+\sig{r} es rápido porque corre en el hardware y manda un solo dump, pero corta la historia. Para
+tenerla completa está \sig{rt}, que hace un \sig{S} por ciclo (unos 60~ms por ciclo por la UART).
 
 % =====================================================================
 \section{Verificación}
@@ -602,9 +630,8 @@ Testbench & Qué prueba \\
 
 Además, \sig{programs/instrucciones.s} usa las 32 instrucciones con inmediatos negativos y saltos
 hacia atrás, y su resultado coincide con el esperado; en la placa, \sig{scripts/smoke\_test.ps1}
-carga \sig{ejemplo.s}, lo ejecuta y chequea los registros.
-
-\TODO{repetir la prueba en la placa con el bitstream nuevo y la frecuencia final.}
+carga \sig{ejemplo.s}, lo ejecuta y chequea los registros. Con el bitstream final a 91~MHz, la
+prueba y una pasada completa con la consola funcionaron en la placa.
 
 % =====================================================================
 \section{Conclusiones}
@@ -621,7 +648,15 @@ dump genérico en el que la FSM no conoce el contenido. El costo de borrar las m
 es de área (memoria de datos de 256 bytes), y el de exponer el estado es de timing: el camino
 crítico termina en el multiplexor del dump.
 
-\TODO{conclusiones sobre la frecuencia final y la interfaz.}
+La frecuencia final, 91~MHz, se encontró implementando el diseño a varias frecuencias y es la
+máxima que cierra timing; a esa frecuencia el margen es tan chico que el skew entre el pipeline y
+la Debug Unit pasa a ser parte de lo que la limita. Registrar la salida del dump sacaría a la
+Debug Unit del camino crítico y es la mejora más directa para subirla. Otra mejora posible es un
+comando para cortar el modo continuo sin el botón de la placa.
+
+La consola de la PC aprovecha que el dump incluye las señales de riesgo de cada ciclo: con ellas
+reconstruye el diagrama de pipeline de la ejecución y cuenta cuánto cuesta cada riesgo, de modo
+que lo que se ve en la placa se puede comparar directamente con lo explicado en este informe.
 
 % =====================================================================
 \begin{thebibliography}{9}
