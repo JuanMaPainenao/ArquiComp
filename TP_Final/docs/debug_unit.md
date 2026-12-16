@@ -9,7 +9,7 @@ La Debug Unit es el puente entre la PC y el procesador. Recibe comandos por UART
 
 Elección: los módulos del TP2 (br_generator, rx_uart, tx_uart), a 38400 baudios, 8N1.
 
-Por qué: ya estaban probados en la placa. El divisor del baud rate se recalculó para el clock de 80 MHz: BR_DIV = 80 MHz / (16 * 38400) = 130.
+Por qué: ya estaban probados en la placa. El divisor del baud rate se recalculó para el clock de 91 MHz: BR_DIV = 91 MHz / (16 * 38400) = 148 (ver timing.md).
 
 tx_uart solo mira i_tx_start en un ciclo con tick de baud rate, así que tx_start se genera combinacional junto con br_tick (estado ST_TX_BR).
 
@@ -126,6 +126,50 @@ tb/tb_debug_unit.v prueba solo la FSM, sin UART, y corre con iverilog: maneja rx
 En la placa, scripts/smoke_test.ps1 hace la misma secuencia con el programa de programs/ejemplo.s y chequea los resultados.
 
 
+## 10. Consola de la PC (scripts/du.ps1)
+
+La consola habla con la Debug Unit por UART y arma la vista con el dump. Todo lo que muestra sale del dump; la consola no simula el procesador.
+
+Lenguaje: PowerShell, que viene con Windows y abre el puerto serie sin instalar nada (System.IO.Ports). El ensamblador está en Python (ver asm.md) y se comunican con el .hex.
+
+### Vista
+
+Cada vez que se ejecuta algo, la consola muestra de arriba a abajo:
+
+1. Pipeline horizontal: una caja por etapa, de izquierda a derecha (IF > ID > EX > MEM > WB), con la dirección, la instrucción y su dato principal (resultado de la ALU, acceso a memoria o registro que escribe). El color del borde marca el riesgo del ciclo: amarillo si hay stall (IF e ID esperan), rojo si un salto tomado descarta IF e ID, gris si el fetch está frenado por HALT o la etapa tiene una burbuja. Abajo de las cajas, flechas desde MEM (latch EX/MEM) o WB (latch MEM/WB) hasta EX muestran cada forwarding con el registro y el valor adelantado.
+2. Historia: el diagrama de pipeline de los libros, con las instrucciones en filas y los ciclos en columnas (últimos 12 ciclos). Muestra qué instrucción va delante de cuál, los stalls (etapa*), las instrucciones descartadas por un salto (X) y el fetch frenado por HALT (--).
+3. Código alrededor del PC, con la etapa en la que está cada instrucción.
+4. Los 32 registros y la memoria de datos usada. Lo que cambió en el último comando sale en amarillo.
+
+Por qué horizontal: es como se dibuja el pipeline en la bibliografía y en los diagramas del informe, y se lee en el mismo sentido en que avanzan las instrucciones. La lista vertical anterior mostraba cada etapa, pero no la relación entre instrucciones ni lo que pasó en ciclos anteriores.
+
+### Historia
+
+El hardware solo manda el estado del ciclo actual. La historia se arma en la PC: en cada paso se anota en qué etapa está cada instrucción. Para saber a dónde se movió cada una se usan los riesgos del ciclo anterior (latch 15 del dump: stall, salto tomado, HALT) y después se confirma con las direcciones de cada latch (pc4) que manda el hardware. Si no coinciden, manda el hardware.
+
+Cada fila es una instrucción ejecutada, no una dirección: en un loop la misma dirección aparece en varias filas.
+
+La historia empieza con un reset (x), al cargar un programa o al abrir la consola con el procesador recién reseteado. El modo continuo (r) corre en el hardware sin mandar los ciclos intermedios, así que corta la historia. Para tenerla completa está rt: hace reset y ejecuta ciclo a ciclo hasta HALT (unos 60 ms por ciclo por la UART). hist muestra la historia completa en bloques de 16 ciclos.
+
+### Estadísticas
+
+Al llegar a HALT con la historia completa, la consola muestra: ciclos, instrucciones completadas, CPI, stalls de load-use, saltos tomados con las instrucciones descartadas y forwardings (desde MEM y desde WB). Si cierra la cuenta, muestra también la descomposición: ciclos = instrucciones + 4 de llenado + stalls + 2 por cada salto tomado. Con eso se ve directamente cuánto cuesta cada riesgo en el programa cargado.
+
+### Comandos
+
+| Comando | Qué hace |
+|---|---|
+| Enter o s [N] | N ciclos (1 por defecto) |
+| r | Hasta HALT en el hardware (rápido, sin historia) |
+| rt [N] | Reset y hasta HALT ciclo a ciclo, con historia y estadísticas (máximo N ciclos, 5000 por defecto) |
+| d | Vista sin ejecutar |
+| x | Reset del procesador |
+| file X.hex, L w0 w1 ... | Carga un programa |
+| hist | Historia completa |
+| stats | Estadísticas |
+| mem [N], dmem, lat | Memoria de programa, memoria de datos, latches crudos |
+
+
 ## Pendiente
 
-1. Una forma de cortar el modo continuo sin el botón (un comando de stop o un límite de ciclos), para el caso de un loop infinito.
+1. Una forma de cortar el modo continuo sin el botón (un comando de stop o un límite de ciclos), para el caso de un loop infinito. Desde la consola, rt N ya sirve como modo continuo con límite de ciclos, pero r sigue sin poder cortarse.

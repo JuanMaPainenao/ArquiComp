@@ -12,6 +12,9 @@
 #   (Enter)      un paso (igual que s)
 #   s [N]        N pasos (un ciclo cada uno, default 1) y muestra la vista
 #   r            correr hasta HALT y muestra la vista
+#   rt [N]       reset y correr hasta HALT ciclo a ciclo guardando la historia
+#   hist         diagrama de pipeline completo (instruccion x ciclo)
+#   stats        estadisticas: ciclos, CPI, stalls, saltos y forwardings
 #   d / v        muestra la vista sin ejecutar
 #   x            reset del procesador
 #   L w0 w1 ...  cargar instrucciones en hex desde la direccion 0
@@ -23,8 +26,13 @@
 #   help / q
 #
 # La vista muestra:
-#   - Pipeline: que instruccion hay en cada etapa (IF ID EX MEM WB), con los
-#     datos de su latch, y los riesgos del ciclo (stall, flush, forwarding).
+#   - Pipeline horizontal: una caja por etapa (IF > ID > EX > MEM > WB) con la
+#     instruccion y su dato principal, el color marca stall o flush, y abajo
+#     flechas de forwarding desde MEM o WB hacia EX.
+#   - Historia: diagrama instruccion x ciclo de los ultimos 12 ciclos, como en
+#     los libros (stall = etapa*, X = descartada por salto). Se arma en la PC
+#     con el dump de cada paso.
+#   - Estadisticas al llegar a HALT (CPI, stalls, saltos, forwardings).
 #   - Codigo alrededor del PC con la etapa en la que esta cada instruccion.
 #   - Los 32 registros (en amarillo los que cambiaron en el ultimo comando).
 #   - La memoria de datos usada (en amarillo las palabras que cambiaron).
@@ -44,6 +52,9 @@ $N_FIXED  = 2 + $N_LAT + 32                  # PC, M, latches, registros
 $FIXED_LEN = 1 + 4 * $N_FIXED                # bytes antes de la memoria
 $script:prev  = $null
 $script:ciclo = 0
+$script:last  = $null      # ultimo estado leido
+$script:imem  = $null      # copia de la memoria de programa (se lee una vez)
+$script:hist  = $null      # historia del pipeline (ver Add-Hist)
 
 # Si no se pasa -Port se busca el puerto USB-serie FTDI (la Basys 3)
 if ($Port -eq '') {
@@ -79,13 +90,15 @@ function Get-State([char]$cmd) {
     $rm = Recv (4 * $m)
     $mem = New-Object 'uint32[]' $m
     for ($i = 0; $i -lt $m; $i++) { $mem[$i] = [BitConverter]::ToUInt32($rm, 4 * $i) }
-    @{
+    $st = @{
         halted = ($r[0] -band 1)
         pc     = $w[0]
         lat    = $w[2..(1 + $N_LAT)]
         regs   = $w[(2 + $N_LAT)..($N_FIXED - 1)]
         dmem   = $mem
     }
+    $script:last = $st
+    $st
 }
 
 # Lee las primeras n palabras de la memoria de programa (comando 'P')
@@ -95,6 +108,12 @@ function Read-Imem([int]$n) {
     $w = New-Object 'uint32[]' $n
     for ($i = 0; $i -lt $n; $i++) { $w[$i] = [BitConverter]::ToUInt32($r, 4 * $i) }
     ,$w
+}
+
+# La memoria de programa solo cambia con L, asi que se lee entera una vez y se guarda
+function Get-Imem {
+    if ($null -eq $script:imem) { $script:imem = Read-Imem $IMEM_LEN }
+    ,$script:imem
 }
 
 # ------------------------------------------------------------------ Desensamblador RV32I
@@ -156,86 +175,290 @@ function Disasm([uint32]$w, [int64]$addr) {
 }
 
 # ------------------------------------------------------------------ Vista
-$FWD = @('ID', 'MEM', 'WB', '?')
+$FWD  = @('ID', 'MEM', 'WB', '?')
+$STG  = @('IF', 'ID', 'EX', 'MEM', 'WB')
+$BOXW = 20                                  # ancho interior de cada caja del pipeline
+# Caracteres de dibujo (se arman con [char] para que el .ps1 siga siendo ASCII)
+$C_H  = [string][char]0x2500; $C_V  = [string][char]0x2502
+$C_TL = [string][char]0x250C; $C_TR = [string][char]0x2510
+$C_BL = [string][char]0x2514; $C_BR = [string][char]0x2518
+$C_UP = [string][char]0x25B2; $C_CR = [string][char]0x253C
 
 # Direccion de la instruccion que tiene un latch (pc4 = 0 -> burbuja)
 function Stage-Addr([uint32]$pc4) { if ($pc4 -eq 0) { -1 } else { [int64]$pc4 - 4 } }
+
+# Direccion de la instruccion en cada etapa: IF, ID, EX, MEM, WB (-1 = burbuja)
+function Stage-Addrs($st) {
+    $L = $st.lat
+    @([int64]$st.pc, (Stage-Addr $L[2]), (Stage-Addr $L[3]), (Stage-Addr $L[8]), (Stage-Addr $L[11]))
+}
 
 function Imem-Word($imem, [int64]$a) {
     $i = [int]($a / 4)
     if ($a -ge 0 -and $i -lt $imem.Length) { $imem[$i] } else { [uint32]0 }
 }
 
-function Fmt-Hex([uint32]$v) { '0x{0:X8}' -f $v }
+# HALT: opcode 0000000 o 1111111 (ver control_unit.v)
+function Is-Halt([uint32]$w) { $op = $w -band 0x7F; ($op -eq 0) -or ($op -eq 0x7F) }
 
+function Fmt-Hex([uint32]$v) { '0x{0:X8}' -f $v }
+function To-Int32([uint32]$v) { [BitConverter]::ToInt32([BitConverter]::GetBytes($v), 0) }
+# Valor corto: decimal si es chico, hex si no
+function Fmt-Val([uint32]$v) { $i = To-Int32 $v; if ([Math]::Abs([int64]$i) -lt 100000) { "$i" } else { Fmt-Hex $v } }
+# Ajusta un texto a w columnas (corta o rellena)
+function Fit([string]$s, [int]$w) { if ($s.Length -gt $w) { $s.Substring(0, $w) } else { $s.PadRight($w) } }
+# Desensamblado compacto para las cajas y la historia: "addi x1,x0,5"
+function Short([string]$s) { ($s -replace '\s+', ' ') -replace ', ', ',' }
+
+# Escribe una linea hecha de tramos @(texto, color)
+function Write-Segs($segs) {
+    foreach ($s in $segs) { Write-Host -NoNewline $s[0] -ForegroundColor $s[1] }
+    Write-Host ''
+}
+
+# Pipeline horizontal: una caja por etapa, de izquierda a derecha, y abajo las
+# flechas de forwarding desde MEM o WB hacia EX.
 function Show-Pipeline($st, $imem) {
     $L  = $st.lat
     $hz = $L[15]
-    $c7 = $L[7]; $c10 = $L[10]; $c14 = $L[14]
+    $c10 = $L[10]; $c14 = $L[14]
+    $stall = $hz -band 1; $redir = $hz -band 8; $fstop = $hz -band 16
+    $addr = Stage-Addrs $st
+    $word = @($L[0], $L[1], (Imem-Word $imem $addr[2]), (Imem-Word $imem $addr[3]), (Imem-Word $imem $addr[4]))
 
-    # IF
-    $stages = @()
-    $stages += ,@('IF',  [int64]$st.pc, $L[0], '')
-    # ID
-    $aID = Stage-Addr $L[2]
-    $stages += ,@('ID',  $aID, $L[1], '')
-    # EX
-    $aEX = Stage-Addr $L[3]
-    $info = ''
-    if ($aEX -ge 0) {
-        $rs1 = Bits $c7 26 22; $rs2 = Bits $c7 21 17
-        $fa = $FWD[(Bits $hz 6 5)]; $fb = $FWD[(Bits $hz 8 7)]
-        $info = "rs1 x{0}={1}[{2}] rs2 x{3}={4}[{5}] imm={6} alu={7}" -f $rs1, (Fmt-Hex $L[4]), $fa, $rs2, (Fmt-Hex $L[5]), $fb, (Sext $L[6] 32), (Fmt-Hex $L[16])
-        if ($hz -band 8) { $info += " -> SALTA a 0x{0:X3}" -f $L[17] }
+    $tag  = @('', '', '', '', '')
+    $bcol = @('DarkCyan', 'DarkCyan', 'DarkCyan', 'DarkCyan', 'DarkCyan')
+    $info = @('', '', '', '', '')
+    if ($redir)      { foreach ($k in 0, 1) { $tag[$k] = 'flush'; $bcol[$k] = 'Red' } }
+    elseif ($stall)  { foreach ($k in 0, 1) { $tag[$k] = 'stall'; $bcol[$k] = 'Yellow' }; $info[1] = 'espera el load' }
+    elseif ($fstop)  { $tag[0] = 'frenado'; $bcol[0] = 'DarkGray'; $info[0] = 'HALT freno el fetch' }
+
+    if ($addr[2] -ge 0) {
+        if ($redir) { $info[2] = 'salta a 0x{0:X3}' -f $L[17] }
+        else        { $info[2] = 'alu = ' + (Fmt-Val $L[16]) }
     }
-    $stages += ,@('EX',  $aEX, (Imem-Word $imem $aEX), $info)
-    # MEM
-    $aMEM = Stage-Addr $L[8]
-    $info = ''
-    if ($aMEM -ge 0) {
-        if (Bits $c10 21 21)     { $info = "M[0x{0:X3}] <- {1}" -f $L[9], (Fmt-Hex $L[19]) }
-        elseif (Bits $c10 22 22) { $info = "lee M[0x{0:X3}]" -f $L[9] }
-        else                     { $info = "alu={0}" -f (Fmt-Hex $L[9]) }
+    if ($addr[3] -ge 0) {
+        if (Bits $c10 21 21)     { $info[3] = 'M[0x{0:X3}] <- {1}' -f $L[9], (Fmt-Val $L[19]) }
+        elseif (Bits $c10 22 22) { $info[3] = 'lee M[0x{0:X3}]' -f $L[9] }
+        else                     { $info[3] = 'alu = ' + (Fmt-Val $L[9]) }
     }
-    $stages += ,@('MEM', $aMEM, (Imem-Word $imem $aMEM), $info)
-    # WB
-    $aWB = Stage-Addr $L[11]
-    $info = ''
-    if ($aWB -ge 0) {
+    if ($addr[4] -ge 0) {
         $rd = Bits $c14 31 27
-        if ((Bits $c14 23 23) -and $rd -ne 0) { $info = "x{0} <- {1}" -f $rd, (Fmt-Hex $L[18]) }
-        elseif (Bits $c14 18 18)              { $info = 'HALT llego a WB' }
-        else                                  { $info = '(no escribe)' }
+        if ((Bits $c14 23 23) -and $rd -ne 0) { $info[4] = 'x{0} <- {1}' -f $rd, (Fmt-Val $L[18]) }
+        elseif (Bits $c14 18 18)              { $info[4] = 'HALT llego a WB' }
+        else                                  { $info[4] = 'no escribe' }
     }
-    $stages += ,@('WB',  $aWB, (Imem-Word $imem $aWB), $info)
+    for ($k = 0; $k -lt 5; $k++) { if ($addr[$k] -lt 0) { $bcol[$k] = 'DarkGray' } }
 
-    Write-Host "  ---- pipeline ------------------------------------------------------------------" -ForegroundColor DarkCyan
-    foreach ($s in $stages) {
-        Write-Host -NoNewline ("  {0,-4}" -f $s[0]) -ForegroundColor Cyan
-        if ($s[1] -lt 0) {
-            Write-Host "  --    (burbuja)" -ForegroundColor DarkGray
-        } else {
-            Write-Host -NoNewline ("0x{0:X3}  {1,-26}" -f $s[1], (Disasm $s[2] $s[1]))
-            Write-Host ("  " + $s[3]) -ForegroundColor Gray
+    Write-Host "  ---- pipeline ---------------------------------------------------------------------------------------------" -ForegroundColor DarkCyan
+    for ($line = 0; $line -lt 5; $line++) {
+        $segs = @(, @('  ', 'Gray'))
+        for ($k = 0; $k -lt 5; $k++) {
+            $bub = $addr[$k] -lt 0
+            switch ($line) {
+                0 {
+                    $hd = ' ' + $STG[$k] + $(if ($tag[$k]) { ' (' + $tag[$k] + ')' } else { '' }) + ' '
+                    $segs += , @(($C_TL + $C_H + $hd + ($C_H * [Math]::Max(0, $BOXW - 1 - $hd.Length)) + $C_TR), $bcol[$k])
+                }
+                4 { $segs += , @(($C_BL + ($C_H * $BOXW) + $C_BR), $bcol[$k]) }
+                default {
+                    $segs += , @($C_V, $bcol[$k])
+                    if ($bub) {
+                        $txt = if ($line -eq 2) { '  (burbuja)' } else { '' }
+                        $segs += , @((Fit $txt $BOXW), 'DarkGray')
+                    } elseif ($line -eq 1) {
+                        $segs += , @((Fit (' 0x{0:X3}' -f $addr[$k]) $BOXW), 'Gray')
+                    } elseif ($line -eq 2) {
+                        $segs += , @((Fit (' ' + (Short (Disasm $word[$k] $addr[$k]))) $BOXW), 'White')
+                    } else {
+                        $col = if ($tag[$k] -eq 'stall') { 'Yellow' } elseif ($tag[$k] -eq 'flush') { 'Red' } else { 'Gray' }
+                        $segs += , @((Fit (' ' + $info[$k]) $BOXW), $col)
+                    }
+                    $segs += , @($C_V, $bcol[$k])
+                }
+            }
+            if ($k -lt 4) { $segs += , @($(if ($line -eq 2) { '>' } else { ' ' }), 'DarkCyan') }
+        }
+        Write-Segs $segs
+    }
+
+    # Flechas de forwarding: salen de la caja de MEM (EX/MEM) o de WB (MEM/WB) y entran a EX
+    $c7 = $L[7]
+    $arrows = @()
+    $center = { param($k) 2 + $k * ($BOXW + 3) + 1 + [int]($BOXW / 2) }
+    $fa = Bits $hz 6 5; $fb = Bits $hz 8 7
+    if ($fa -in 1, 2) {
+        $v = if ($fa -eq 1) { $L[9] } else { $L[18] }
+        $arrows += , @(((& $center 2) - 2), ((& $center (2 + $fa)) - 1), ('rs1 x{0} = {1} desde {2}' -f (Bits $c7 26 22), (Fmt-Val $v), $FWD[$fa]))
+    }
+    if ($fb -in 1, 2) {
+        $v = if ($fb -eq 1) { $L[9] } else { $L[18] }
+        $arrows += , @(((& $center 2) + 2), ((& $center (2 + $fb)) + 1), ('rs2 x{0} = {1} desde {2}' -f (Bits $c7 21 17), (Fmt-Val $v), $FWD[$fb]))
+    }
+    if ($arrows.Count -gt 0) {
+        $width = 2 + 5 * ($BOXW + 3)
+        $lblCol = ($arrows | ForEach-Object { $_[1] } | Measure-Object -Maximum).Maximum + 3
+        $row = New-Object char[] $width
+        for ($i = 0; $i -lt $width; $i++) { $row[$i] = ' ' }
+        foreach ($a in $arrows) { $row[$a[0]] = $C_UP; $row[$a[1]] = $C_V }
+        Write-Host ('  ' + (-join $row).Substring(2).TrimEnd()) -ForegroundColor Magenta
+        for ($i = 0; $i -lt $arrows.Count; $i++) {
+            for ($j = 0; $j -lt $width; $j++) { $row[$j] = ' ' }
+            for ($j = $i + 1; $j -lt $arrows.Count; $j++) { $row[$arrows[$j][0]] = $C_V; $row[$arrows[$j][1]] = $C_V }
+            $a = $arrows[$i]
+            for ($j = $a[0] + 1; $j -lt $a[1]; $j++) { $row[$j] = if ($row[$j] -eq $C_V) { $C_CR } else { $C_H } }
+            $row[$a[0]] = $C_BL; $row[$a[1]] = $C_BR
+            $txt = (-join $row).Substring(0, $lblCol).TrimEnd()
+            Write-Host ($txt.PadRight($lblCol) + $a[2]) -ForegroundColor Magenta
         }
     }
+
     $r = @()
     if ($hz -band 1)  { $r += 'STALL load-use (PC e IF/ID quietos, burbuja en ID/EX)' }
     if ($hz -band 8)  { $r += 'SALTO tomado (flush IF/ID e ID/EX)' }
     elseif ($hz -band 2) { $r += 'flush IF/ID' }
     if ($hz -band 16) { $r += 'HALT: fetch frenado' }
-    if (Bits $hz 6 5) { $r += 'fwd A desde ' + $FWD[(Bits $hz 6 5)] }
-    if (Bits $hz 8 7) { $r += 'fwd B desde ' + $FWD[(Bits $hz 8 7)] }
+    if ($fa) { $r += 'fwd A desde ' + $FWD[$fa] }
+    if ($fb) { $r += 'fwd B desde ' + $FWD[$fb] }
     if ($r.Count -eq 0) { $r = @('ninguno') }
     Write-Host ("  riesgos (proximo flanco): " + ($r -join ' | ')) -ForegroundColor Magenta
+
+    $stages = @()
+    for ($k = 0; $k -lt 5; $k++) { $stages += , @($STG[$k], $addr[$k]) }
     $stages
+}
+
+# ------------------------------------------------------------------ Historia
+# Se arma en la PC con el dump de cada paso: cada instruccion que entra a IF es
+# una fila, y en cada ciclo se anota en que etapa esta. Para saber a donde se
+# movio cada una se usan los riesgos del ciclo anterior (stall, salto, HALT) y
+# se confirma con las direcciones que manda el hardware.
+#   celda: etapa normal | etapa* = stall | X = descartada por salto | -- = fetch frenado por HALT
+
+function New-Inst([int64]$a) {
+    $imem = Get-Imem
+    $in = @{ id = $script:hist.inst.Count; addr = $a; word = (Imem-Word $imem $a); cells = @{}; flushed = $false }
+    [void]$script:hist.inst.Add($in)
+    $in
+}
+
+function Start-Hist($st) {
+    $script:hist = @{ cycle = 0; snaps = New-Object System.Collections.ArrayList; inst = New-Object System.Collections.ArrayList
+                      occ = (New-Object 'object[]' 5); haltCycle = -1 }
+    $addr = Stage-Addrs $st
+    for ($k = 0; $k -lt 5; $k++) {
+        if ($addr[$k] -ge 0) { $in = New-Inst $addr[$k]; $in.cells[0] = $STG[$k]; $script:hist.occ[$k] = $in }
+    }
+    [void]$script:hist.snaps.Add(@{ hz = $st.lat[15] })
+    if ($st.halted) { $script:hist.haltCycle = 0 }
+}
+
+function Add-Hist($st) {
+    $h = $script:hist
+    if ($null -eq $h) { return }
+    $hz = $h.snaps[$h.snaps.Count - 1].hz          # riesgos del ciclo anterior
+    $c  = [int]$h.cycle + 1
+    $stall = $hz -band 1; $redir = $hz -band 8; $fstop = $hz -band 16
+    $o = $h.occ
+    $n = New-Object 'object[]' 5
+    $stay = @{}
+    $n[4] = $o[3]; $n[3] = $o[2]
+    if ($redir) {
+        foreach ($k in 0, 1) { if ($o[$k]) { $o[$k].cells[$c] = 'X'; $o[$k].flushed = $true } }
+    } elseif ($stall) {
+        $n[1] = $o[1]; $n[0] = $o[0]; $stay[0] = 1; $stay[1] = 1
+    } else {
+        $n[2] = $o[1]
+        if ($fstop) { $n[0] = $o[0]; $stay[0] = 2 } else { $n[1] = $o[0] }
+    }
+    # Se confirma con lo que dice el hardware
+    $addr = Stage-Addrs $st
+    for ($k = 0; $k -lt 5; $k++) {
+        if ($addr[$k] -lt 0) { $n[$k] = $null; continue }
+        if ($null -eq $n[$k] -or $n[$k].addr -ne $addr[$k]) { $n[$k] = New-Inst $addr[$k]; $stay.Remove($k) }
+        $code = $STG[$k]
+        if ($stay[$k] -eq 1) { $code += '*' } elseif ($stay[$k] -eq 2) { $code = '--' }
+        $n[$k].cells[$c] = $code
+    }
+    $h.occ = $n
+    $h.cycle = $c
+    [void]$h.snaps.Add(@{ hz = $st.lat[15] })
+    if ($st.halted -and $h.haltCycle -lt 0) { $h.haltCycle = $c }
+}
+
+# Diagrama instruccion x ciclo. Sin -All muestra los ultimos $win ciclos; con -All
+# toda la ejecucion en bloques de 16 ciclos.
+function Show-History([int]$win = 12, [switch]$All) {
+    Write-Host "  ---- historia (instruccion x ciclo) ----------------------------------------------------------------------" -ForegroundColor DarkCyan
+    $h = $script:hist
+    if ($null -eq $h) {
+        Write-Host "  (sin historia: empieza con x o al cargar un programa; r corre en el hardware sin guardarla, usar rt)" -ForegroundColor DarkGray
+        return
+    }
+    $cur = [int]$h.cycle
+    if ($All) { $starts = @(for ($a = 0; $a -le $cur; $a += 16) { $a }) }
+    else      { $starts = @([Math]::Max(0, $cur - $win + 1)) }
+    foreach ($a in $starts) {
+        $b = if ($All) { [Math]::Min($cur, $a + 15) } else { $cur }
+        $hdr = '  ' + (Fit 'instruccion \ ciclo' 26)
+        for ($c = $a; $c -le $b; $c++) { $hdr += '{0,4}' -f $c }
+        Write-Host $hdr -ForegroundColor DarkCyan
+        foreach ($in in $h.inst) {
+            $any = $false
+            for ($c = $a; $c -le $b; $c++) { if ($in.cells.ContainsKey($c)) { $any = $true; break } }
+            if (-not $any) { continue }
+            $lbl = Fit ('0x{0:X3} {1}' -f $in.addr, (Short (Disasm $in.word $in.addr))) 26
+            Write-Host -NoNewline ('  ' + $lbl) -ForegroundColor $(if ($in.flushed) { 'DarkGray' } else { 'White' })
+            for ($c = $a; $c -le $b; $c++) {
+                if (-not $in.cells.ContainsKey($c)) { Write-Host -NoNewline '    '; continue }
+                $code = $in.cells[$c]
+                $col = 'Gray'
+                if ($code -eq 'X') { $col = 'Red' } elseif ($code -eq '--') { $col = 'DarkGray' }
+                elseif ($code.EndsWith('*')) { $col = 'Yellow' } elseif ($c -eq $cur) { $col = 'Cyan' }
+                Write-Host -NoNewline (' ' + (Fit $code 3)) -ForegroundColor $col
+            }
+            Write-Host ''
+        }
+    }
+    Write-Host "  etapa* = stall   X = descartada por salto   -- = fetch frenado por HALT" -ForegroundColor DarkGray
+}
+
+# Estadisticas de la ejecucion, calculadas con la historia (desde el reset hasta HALT)
+function Show-Stats {
+    Write-Host "  ---- estadisticas ------------------------------------------------------------------------------------------" -ForegroundColor DarkCyan
+    $h = $script:hist
+    if ($null -eq $h -or $h.haltCycle -lt 0) {
+        Write-Host "  Hacen falta todos los ciclos desde el reset hasta HALT: usar rt, o x y despues s/Enter hasta HALT." -ForegroundColor DarkGray
+        return
+    }
+    $cyc = [int]$h.haltCycle
+    $done = @($h.inst | Where-Object { $_.cells.Values -contains 'WB' -and -not (Is-Halt $_.word) })
+    $n = $done.Count
+    $stalls = 0; $taken = 0; $fwdMem = 0; $fwdWb = 0
+    for ($c = 0; $c -lt $cyc; $c++) {
+        $hz = $h.snaps[$c].hz
+        if ($hz -band 1) { $stalls++ }
+        if ($hz -band 8) { $taken++ }
+        foreach ($f in (Bits $hz 6 5), (Bits $hz 8 7)) { if ($f -eq 1) { $fwdMem++ } elseif ($f -eq 2) { $fwdWb++ } }
+    }
+    $flushed = @($h.inst | Where-Object { $_.flushed }).Count
+    $cpi = if ($n -gt 0) { '{0:N2}' -f ($cyc / $n) } else { '-' }
+    Write-Host ("  Ciclos hasta HALT           {0}" -f $cyc)
+    Write-Host ("  Instrucciones completadas   {0} (sin contar el HALT)" -f $n)
+    Write-Host ("  CPI                         {0}" -f $cpi)
+    Write-Host ("  Stalls load-use             {0} (1 ciclo cada uno)" -f $stalls)
+    Write-Host ("  Saltos tomados              {0} ({1} instrucciones descartadas)" -f $taken, $flushed)
+    Write-Host ("  Forwardings                 {0} (desde MEM: {1}, desde WB: {2})" -f ($fwdMem + $fwdWb), $fwdMem, $fwdWb)
+    if ($cyc -eq $n + 4 + $stalls + 2 * $taken) {
+        Write-Host ("  Ciclos = {0} instrucciones + 4 de llenado + {1} stalls + 2 x {2} saltos" -f $n, $stalls, $taken) -ForegroundColor Gray
+    }
 }
 
 function Show-Code($st, $imem, $stages) {
     $pcIdx = [int]($st.pc / 4)
-    $first = [Math]::Max(0, $pcIdx - $CTX - 4)
+    $first = [Math]::Max(0, $pcIdx - 4)
     $last  = [Math]::Min($IMEM_LEN - 1, $pcIdx + $CTX)
-    Write-Host "  ---- codigo --------------------------------------------------------------------" -ForegroundColor DarkCyan
+    Write-Host "  ---- codigo -----------------------------------------------------------------------------------------------" -ForegroundColor DarkCyan
     for ($i = $first; $i -le $last; $i++) {
         $a = 4 * $i
         $tags = @($stages | Where-Object { $_[1] -eq $a } | ForEach-Object { $_[0] })
@@ -253,13 +476,13 @@ function Show-Code($st, $imem, $stages) {
 }
 
 function Show-Regs($st) {
-    Write-Host "  ---- registros -----------------------------------------------------------------" -ForegroundColor DarkCyan
+    Write-Host "  ---- registros --------------------------------------------------------------------------------------------" -ForegroundColor DarkCyan
     for ($row = 0; $row -lt 8; $row++) {
         Write-Host -NoNewline "  "
         for ($col = 0; $col -lt 4; $col++) {
             $k = $row + 8 * $col
             $v = $st.regs[$k]
-            $txt = "{0,-4}{1:X8} {2,11}   " -f "x$k", $v, [int32]$v
+            $txt = "{0,-4}{1:X8} {2,11}   " -f "x$k", $v, (To-Int32 $v)
             $changed = $script:prev -and ($script:prev.regs[$k] -ne $v)
             if ($changed) { Write-Host -NoNewline $txt -ForegroundColor Yellow }
             elseif ($v -eq 0) { Write-Host -NoNewline $txt -ForegroundColor DarkGray }
@@ -276,7 +499,7 @@ function Show-Dmem($st, [switch]$Full) {
     for ($i = 0; $i -lt $max; $i++) {
         $v = $st.dmem[$i]
         $b = [BitConverter]::GetBytes($v)
-        $txt = "  0x{0:X3}  {1:X8}   bytes {2}   {3,11}" -f (4 * $i), $v, (Hex $b), [int32]$v
+        $txt = "  0x{0:X3}  {1:X8}   bytes {2}   {3,11}" -f (4 * $i), $v, (Hex $b), (To-Int32 $v)
         $changed = $script:prev -and (($i -ge $script:prev.dmem.Length) -or ($script:prev.dmem[$i] -ne $v))
         if ($changed) { Write-Host $txt -ForegroundColor Yellow }
         elseif ($v -eq 0) { Write-Host $txt -ForegroundColor DarkGray }
@@ -286,17 +509,14 @@ function Show-Dmem($st, [switch]$Full) {
 }
 
 function Show-View($st) {
-    # Hay que leer hasta la mayor direccion que este en alguna etapa
-    $n = [int]($st.pc / 4) + $CTX + 1
-    foreach ($k in 2, 3, 8, 11) { $n = [Math]::Max($n, [int]($st.lat[$k] / 4)) }
-    $imem  = Read-Imem ([Math]::Min($IMEM_LEN, $n))
-
+    $imem = Get-Imem
     Write-Host ""
     $estado = if ($st.halted) { 'HALTED (pipeline vacio)' } else { 'corriendo' }
     $col    = if ($st.halted) { 'Red' } else { 'Cyan' }
     Write-Host ("  ciclo {0,-5} PC = 0x{1:X8}   " -f $script:ciclo, $st.pc) -NoNewline
     Write-Host $estado -ForegroundColor $col
     $stages = Show-Pipeline $st $imem
+    Show-History
     Show-Code $st $imem $stages
     Show-Regs $st
     Show-Dmem $st
@@ -322,6 +542,16 @@ function Show-Latches($st) {
 }
 
 # ------------------------------------------------------------------ Comandos
+# Reset del procesador (comando X) y arranque de la historia
+function Reset-Cpu {
+    Send ([byte[]]@([byte][char]'X'))
+    $r = Recv 1
+    if ($r[0] -eq 0x4B) { Write-Host "OK, reset" -ForegroundColor Green }
+    else { Write-Host ("Respuesta inesperada: {0:X2}" -f $r[0]) -ForegroundColor Red }
+    $script:ciclo = 0; $script:prev = $null
+    Start-Hist (Get-State 'D')
+}
+
 function Run-Cmd([string[]]$tok) {
     $c = $tok[0].ToUpper()
     $rest = @($tok | Select-Object -Skip 1)
@@ -387,30 +617,35 @@ function Run-Cmd([string[]]$tok) {
             $r = Recv 1
             if ($r[0] -eq 0x4B) { Write-Host "OK, cargado ($($rest.Count) instrucciones)" -ForegroundColor Green }
             else { Write-Host ("Respuesta inesperada: {0:X2}" -f $r[0]) -ForegroundColor Red }
+            $script:imem = $null                 # el programa cambio
             $script:ciclo = 0; $script:prev = $null
-            Show-View (Get-State 'D')
+            $st = Get-State 'D'
+            Start-Hist $st
+            Show-View $st
             return
         }
         'X' {
-            Send ([byte[]]@([byte][char]'X'))
-            $r = Recv 1
-            if ($r[0] -eq 0x4B) { Write-Host "OK, reset" -ForegroundColor Green }
-            else { Write-Host ("Respuesta inesperada: {0:X2}" -f $r[0]) -ForegroundColor Red }
-            $script:ciclo = 0; $script:prev = $null
-            Show-View (Get-State 'D')
+            Reset-Cpu
+            Show-View $script:last
             return
         }
         'S' {
             $n = 1
             if ($rest.Count -ge 1) { $n = [int]$rest[0] }
+            $startHalted = $script:last -and $script:last.halted
             $st = $null
             for ($k = 0; $k -lt $n; $k++) {
                 # cpu_en se corta con halted: si ya estaba halted, el paso no ejecuta
-                if (($script:ciclo -is [int]) -and -not ($script:prev -and $script:prev.halted)) { $script:ciclo++ }
+                $wasHalted = $script:last -and $script:last.halted
                 $st = Get-State 'S'
+                if (-not $wasHalted) {
+                    if ($script:ciclo -is [int]) { $script:ciclo++ }
+                    Add-Hist $st
+                }
                 if ($st.halted) { break }
             }
             Show-View $st
+            if ($st.halted -and -not $startHalted) { Show-Stats }
             return
         }
         'R' {
@@ -420,8 +655,35 @@ function Run-Cmd([string[]]$tok) {
                 Write-Host "La Debug Unit sigue en modo continuo: apreta BTNC (reset) en la placa." -ForegroundColor Red
                 return
             }
-            $script:ciclo = '?'
+            # El hardware corrio solo: no hay historia de los ciclos intermedios
+            $script:ciclo = '?'; $script:hist = $null
             Show-View $st
+            return
+        }
+        'RT' {
+            # Como r, pero ciclo a ciclo desde el reset, guardando la historia
+            $max = 5000
+            if ($rest.Count -ge 1) { $max = [int]$rest[0] }
+            Reset-Cpu
+            $st = $script:last
+            while (-not $st.halted -and $script:ciclo -lt $max) {
+                $st = Get-State 'S'
+                $script:ciclo++
+                Add-Hist $st
+                if ($script:ciclo % 10 -eq 0) { Write-Host -NoNewline ("`r  corriendo... ciclo {0}" -f $script:ciclo) }
+            }
+            Write-Host -NoNewline "`r                              `r"
+            Show-View $st
+            if ($st.halted) { Show-Stats }
+            else { Write-Host "  No llego a HALT en $max ciclos (loop infinito?). Seguir con s o rt N." -ForegroundColor Red }
+            return
+        }
+        'HIST' {
+            Show-History -All
+            return
+        }
+        'STATS' {
+            Show-Stats
             return
         }
         { 'D','V' -contains $_ } {
@@ -436,7 +698,10 @@ $help = @"
 Comandos:
   (Enter)       un paso (un ciclo de clock)
   s [N]         N pasos
-  r             correr hasta HALT
+  r             correr hasta HALT (en el hardware, sin historia)
+  rt [N]        reset y correr hasta HALT ciclo a ciclo, guardando la historia (max N ciclos)
+  hist          diagrama instruccion x ciclo completo
+  stats         estadisticas de la ejecucion (CPI, stalls, saltos, forwardings)
   d / v         ver estado sin ejecutar
   x             reset del procesador
   L w0 w1 ...   cargar instrucciones (hex)
@@ -453,7 +718,11 @@ try {
         Run-Cmd $Args_
     } else {
         Write-Host "Debug Unit en $Port @ 38400. Enter = un paso, help = comandos, q = salir."
-        Show-View (Get-State 'D')
+        $st = Get-State 'D'
+        # Si el procesador esta recien reseteado se empieza a guardar la historia
+        $L = $st.lat
+        if ($st.pc -eq 0 -and $L[2] -eq 0 -and $L[3] -eq 0 -and $L[8] -eq 0 -and $L[11] -eq 0) { Start-Hist $st }
+        Show-View $st
         while ($true) {
             Write-Host -NoNewline "du> "
             $line = [Console]::ReadLine()

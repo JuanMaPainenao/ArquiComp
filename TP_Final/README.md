@@ -3,7 +3,7 @@
 Procesador RV32I de 5 etapas (IF, ID, EX, MEM, WB) con las 32 instrucciones de la consigna, forwarding y detección de riesgos. Una Debug Unit por UART carga el programa, lo ejecuta en modo continuo o paso a paso y devuelve registros, latches y memoria de datos.
 
 - Placa: Basys 3 (xc7a35tcpg236-1)
-- Clock: 100 MHz de la placa → MMCM → 80 MHz para todo el sistema
+- Clock: 100 MHz de la placa → MMCM → 91 MHz para todo el sistema
 - UART: 38400 baudios, 8N1, por el USB de la placa
 - Herramientas: Vivado 2025.2, Python 3 (ensamblador) y PowerShell (consola, Windows)
 
@@ -44,7 +44,7 @@ Ejemplos: el dato que escribe WB es write_data_out en wb.v, wb_write_data en cpu
 ## 2. Generar el bitstream y programar la placa
 
 1. Flow Navigator → Generate Bitstream (hace síntesis e implementación).
-2. Revisar el timing: Open Implemented Design → Report Timing Summary. WNS tiene que ser mayor o igual a 0 (da +0.465 ns a 80 MHz).
+2. Revisar el timing: Open Implemented Design → Report Timing Summary. WNS y WHS tienen que ser mayores o iguales a 0 (a 91 MHz dan +0.004 ns y +0.035 ns). 91 MHz es la frecuencia máxima que cierra timing (ver docs/timing.md, sección 7).
 3. Open Hardware Manager → Open Target → Auto Connect → Program Device.
 
 Alternativa sin abrir la interfaz, desde una terminal en TP_Final:
@@ -123,17 +123,26 @@ Busca solo el puerto de la Basys 3 (o se le pasa `-Port COM5`) y abre el prompt 
 |---|---|
 | file programs\pipeline.hex | Carga el programa (agrega HALT si falta) |
 | s [N] o Enter | Ejecuta N ciclos de clock (1 por defecto) |
-| r | Ejecuta hasta HALT |
+| r | Ejecuta hasta HALT en el hardware (rápido, sin historia) |
+| rt [N] | Reset y ejecuta hasta HALT ciclo a ciclo, guardando la historia (máximo N ciclos) |
 | d | Muestra el estado sin ejecutar |
 | x | Reset del procesador (vuelve al principio del programa) |
+| hist | Diagrama de pipeline completo (instrucción x ciclo) |
+| stats | Estadísticas: ciclos, CPI, stalls, saltos y forwardings |
 | dmem | Memoria de datos usada |
 | lat | Latches crudos |
 | mem [N] | Lee las N primeras palabras de la memoria de programa |
 | help, q | Ayuda, salir |
 
-La vista muestra qué instrucción hay en cada etapa, los riesgos del ciclo, los 32 registros y la memoria de datos. Lo que cambió en el último comando sale en amarillo.
+La vista muestra:
+- El pipeline en horizontal, una caja por etapa (IF > ID > EX > MEM > WB). El borde amarillo es un stall, el rojo un salto tomado y el gris una burbuja o el fetch frenado. Abajo, flechas de forwarding desde MEM o WB hacia EX.
+- La historia de los últimos 12 ciclos (instrucción x ciclo), como en los libros: `ID*` es un stall, `X` una instrucción descartada por un salto.
+- El código alrededor del PC, los 32 registros y la memoria de datos. Lo que cambió en el último comando sale en amarillo.
+- Al llegar a HALT, las estadísticas de la ejecución.
 
-Si el programa queda en un loop infinito, r no vuelve: apretar el botón central (BTNC) para resetear.
+Detalle en docs/debug_unit.md, sección 10.
+
+Si el programa queda en un loop infinito, r no vuelve: apretar el botón central (BTNC) para resetear. rt N corta solo después de N ciclos.
 
 Prueba rápida de la placa: `powershell -ExecutionPolicy Bypass -File scripts\smoke_test.ps1`.
 

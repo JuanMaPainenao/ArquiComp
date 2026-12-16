@@ -3,8 +3,8 @@
 // comando invalido y lectura de imem. Se simula en Vivado (usa el MMCM).
 module tb_top;
 
-    // clk del tb = 100 MHz (placa). El DUT corre a 80 MHz (MMCM) con un tick
-    // cada 130 ciclos: 1 bit = 16*130/80 MHz = 26 us = 2600 ciclos de 100 MHz.
+    // clk del tb = 100 MHz (placa). El DUT corre a 91 MHz (MMCM) con un tick
+    // cada 148 ciclos: 1 bit = 16*148/91 MHz = 26 us = 2600 ciclos de 100 MHz.
     // Simular con la libreria unisim: xelab -L unisims_ver tb_top glbl
     localparam BIT_CYCLES = 2600;           // ciclos de clk (100 MHz) por bit
 

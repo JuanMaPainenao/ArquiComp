@@ -253,7 +253,7 @@ La consigna deja esto a criterio del grupo. Cada una tiene que quedar justificad
 - [x] Ensamblador asm → código máquina.
 - [x] Interfaz PC (CLI/TUI/GUI).
 - [x] Testbenches por módulo y de integración.
-- [ ] Reportes de timing en Vivado: camino crítico, skew, frecuencia óptima aplicada. (Camino crítico y skew en docs/timing.md; falta buscar la frecuencia máxima.)
+- [ ] Reportes de timing en Vivado: camino crítico, skew, frecuencia óptima aplicada. (Camino crítico, skew y barrido de frecuencias en docs/timing.md; frecuencia final 91 MHz. Falta actualizar recursos y camino crítico con el build de 91 MHz.)
 - [ ] Informe: decisiones de diseño justificadas + respuestas P1–P8.
 
 ---

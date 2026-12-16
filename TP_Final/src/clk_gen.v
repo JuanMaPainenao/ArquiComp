@@ -1,9 +1,9 @@
 `timescale 1ns/1ps
-// clk_gen.v - MMCM que pasa los 100 MHz de la placa a 80 MHz (100 * 8 / 10).
+// clk_gen.v - MMCM que pasa los 100 MHz de la placa a 91 MHz (100 * 11.375 / 12.5).
 // Mientras locked = 0 el top mantiene todo en reset. Ver docs/timing.md.
 module clk_gen #(
-    parameter real MULT    = 8.0,
-    parameter real OUT_DIV = 10.0
+    parameter real MULT    = 11.375,   // VCO = 1137.5 MHz (600 a 1200)
+    parameter real OUT_DIV = 12.5
 )(
     input  wire clk_in,      // 100 MHz
     output wire clk_out,

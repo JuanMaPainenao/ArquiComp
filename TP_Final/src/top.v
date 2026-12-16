@@ -4,7 +4,7 @@
 module top #(
     parameter IMEM_ADDR_W = 8,          // 256 instrucciones
     parameter DMEM_ADDR_W = 8,          // 256 bytes de datos
-    parameter BR_DIV      = 130         // 80 MHz / (16 * 38400) = 130.2
+    parameter BR_DIV      = 148         // 91 MHz / (16 * 38400) = 148.1
 )(
     input  wire clk_100,      // 100 MHz de la placa
     input  wire i_reset,      // boton
@@ -19,7 +19,7 @@ module top #(
     localparam MEM_BASE = REG_BASE + 32;         // 54
 
     // ---------------- Clock y reset ----------------
-    wire clk;                 // clk_sys: 80 MHz, lo usa todo el diseno
+    wire clk;                 // clk_sys: 91 MHz, lo usa todo el diseno
     wire locked;
 
     clk_gen u_clk (
